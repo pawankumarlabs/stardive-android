@@ -334,7 +334,12 @@ fun SettingsScreen(
             }
 
             // Diagnostics section
-            SectionBlock(title = "Diagnostics") {
+            val diagLogs by controller.diagLogs.collectAsState()
+            val errorCount = remember(diagLogs) { diagLogs.count { com.stardive.android.accessibility.DiagLog.isErrorLine(it) } }
+            SectionBlock(
+                title = "Diagnostics",
+                footer = "View, filter, copy, or export a .txt log report of everything happening inside Stardive (including crashes & errors).",
+            ) {
                 Surface(shape = RoundedCornerShape(16.dp), color = StardiveCard) {
                     Row(
                         modifier = Modifier
@@ -343,12 +348,18 @@ fun SettingsScreen(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Recent taps",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live Logs & Diagnostics",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = if (errorCount > 0) "${diagLogs.size} logs · $errorCount errors" else "${diagLogs.size} logs · Share or copy report",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (errorCount > 0) StardiveRed else StardiveTextSecondary,
+                            )
+                        }
                         Icon(
                             imageVector = Icons.Filled.ChevronRight,
                             contentDescription = null,

@@ -51,6 +51,7 @@ class AgentLoop(
     parentScope: CoroutineScope? = null,
     private val memoryProvider: () -> String = { "" },
     private val onTurnRecorded: (userSaid: String, summary: String, app: String) -> Unit = { _, _, _ -> },
+    private val onLog: (tag: String, message: String) -> Unit = { _, _ -> },
 ) {
     private val scope: CoroutineScope = parentScope ?: CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     private val ownsScope: Boolean = parentScope == null
@@ -336,12 +337,15 @@ class AgentLoop(
             }.getOrElse { false }
             if (ok) {
                 lock.withLock { unsettledSinceMs = clock.nowMs() }
-                _lastLatencyMs.value = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                val elapsed = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                _lastLatencyMs.value = elapsed
                 val app = if (action is Action.SearchInApp) action.app else ""
                 onTurnRecorded(heard, action.statusLabel, app)
+                onLog("ACT", "Instant ${action.statusLabel} (${elapsed}ms)")
                 emit(AgentStatuses.done(action.statusLabel))
                 returnToListening()
             } else {
+                onLog("ACT", "Instant ${action.statusLabel} unsupported -> falling back to AI")
                 // Fall back to LLM cleanly if native system API is unsupported on this device
                 begin(heard, isSpoken = true, nowMs = clock.nowMs())
             }
@@ -365,11 +369,14 @@ class AgentLoop(
             }.getOrElse { false }
             if (opened) {
                 lock.withLock { unsettledSinceMs = clock.nowMs() }
-                _lastLatencyMs.value = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                val elapsed = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                _lastLatencyMs.value = elapsed
                 onTurnRecorded(heard, "Opened $appName", appName)
+                onLog("ACT", "Instant Open '$appName' (${elapsed}ms)")
                 emit(AgentStatuses.done("Opened $appName"))
                 returnToListening()
             } else {
+                onLog("ACT", "Local open '$appName' not found -> falling back to AI")
                 // App name wasn't matched locally; hand off cleanly to the LLM instead of failing.
                 begin(heard, isSpoken = true, nowMs = clock.nowMs())
             }
@@ -443,6 +450,14 @@ class AgentLoop(
         turn.metrics.firstActionPerformedAfterMs = turn.firstPerformedAtMs?.let { it - ref }
         turn.metrics.totalTimeMs = clock.nowMs() - ref
         _metrics.tryEmit(turn.metrics)
+        if (turn.metrics.outcome.startsWith("failed")) {
+            onLog("ERR", "Turn failed (${turn.metrics.totalTimeMs}ms): ${turn.metrics.outcome}")
+        } else if (!cancelled || turn.isDone) {
+            onLog(
+                "AI",
+                "Turn ${turn.metrics.outcome} (${turn.metrics.totalTimeMs}ms, calls=${turn.metrics.modelCalls}, actions=${turn.metrics.actions})",
+            )
+        }
         if (!cancelled || turn.isDone) {
             val summary = turn.answer ?: turn.metrics.outcome
             onTurnRecorded(turn.metrics.instruction.ifBlank { turn.heard }, summary, turn.lastApp)

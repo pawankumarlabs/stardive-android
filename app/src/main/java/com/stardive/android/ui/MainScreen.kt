@@ -1,9 +1,17 @@
 package com.stardive.android.ui
 
+import android.provider.Settings
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
@@ -46,30 +57,43 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.stardive.android.BuildConfig
+import com.stardive.android.accessibility.DiagLog
 import com.stardive.android.data.ActionChoice
 import com.stardive.android.data.SessionController
 import com.stardive.android.data.VoiceChoice
 import com.stardive.android.speech.OpenRouterSpeechRecognizer
 import com.stardive.android.ui.theme.StardiveBackground
 import com.stardive.android.ui.theme.StardiveBlue
+import com.stardive.android.ui.theme.StardiveBorder
 import com.stardive.android.ui.theme.StardiveCard
+import com.stardive.android.ui.theme.StardiveCardElevated
 import com.stardive.android.ui.theme.StardiveCyan
+import com.stardive.android.ui.theme.StardiveGreen
+import com.stardive.android.ui.theme.StardiveIndigo
 import com.stardive.android.ui.theme.StardiveOrange
 import com.stardive.android.ui.theme.StardiveRed
+import com.stardive.android.ui.theme.StardiveTextPrimary
 import com.stardive.android.ui.theme.StardiveTextSecondary
 
 @Composable
 fun MainScreen(
     controller: SessionController,
     onOpenSettings: () -> Unit,
+    onOpenLogs: () -> Unit = {},
     onOpenActionPicker: () -> Unit,
     onTalkClicked: () -> Unit,
 ) {
+    val context = LocalContext.current
     val isRunning by controller.isRunning.collectAsState()
     val isStarting by controller.isStarting.collectAsState()
     val isStopping by controller.isStopping.collectAsState()
@@ -83,203 +107,414 @@ fun MainScreen(
     val turboMode by controller.turboMode.collectAsState()
     val isMirroring by controller.isMirroring.collectAsState()
     val mirrorFrames by controller.mirrorFrameCount.collectAsState()
+    val diagLogs by controller.diagLogs.collectAsState()
+    val memoryEntries by controller.memoryEntries.collectAsState()
 
+    val hasOverlay = remember(a11yConnected, isRunning) { Settings.canDrawOverlays(context) }
+    val errorCount = remember(diagLogs) { diagLogs.count { DiagLog.isErrorLine(it) } }
     val canConfigure = !isRunning && !isStarting && !isStopping
     val hasKey = controller.hasOpenRouterKey()
-    val subtitle = if (isRunning || isStarting) label else "Tap Talk, allow Screen Mirror, then speak."
+    val subtitle = when {
+        isStarting -> "Starting live session…"
+        isStopping -> "Stopping…"
+        isRunning -> label
+        else -> "Ready · Tap Talk & speak naturally"
+    }
     val buttonTitle = when {
         isStarting -> "Cancel"
         isStopping -> "Stopping…"
-        isRunning -> "Stop"
-        else -> "Talk"
+        isRunning -> "Stop Session"
+        else -> "Start Talking"
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(StardiveBackground)
-            .padding(top = 32.dp, bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF0A1120), StardiveBackground, Color(0xFF05080D)),
+                ),
+            ),
     ) {
-        // Header with centered title and Settings gear
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-        ) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = "Stardive",
-                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = StardiveTextSecondary,
-                    textAlign = TextAlign.Center,
-                )
-                if (isMirroring || latencyBadge.isNotEmpty() || turboMode) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isMirroring) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFF22C55E).copy(alpha = 0.16f),
-                            ) {
-                                Text(
-                                    text = "● LIVE MIRROR (${mirrorFrames})",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color(0xFF4ADE80),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                        if (latencyBadge.isNotEmpty() || turboMode) {
-                            Surface(
-                                shape = CircleShape,
-                                color = StardiveCyan.copy(alpha = 0.14f),
-                            ) {
-                                Text(
-                                    text = if (latencyBadge.isNotEmpty()) "⚡ $latencyBadge" else "⚡ Turbo Mode",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = StardiveCyan,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            IconButton(
-                onClick = onOpenSettings,
-                enabled = canConfigure,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(StardiveCard),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = "Settings",
-                    tint = if (canConfigure) Color.White else Color.Gray,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        // Live audio level bar
-        LevelBar(
-            level = if (isRunning) level else 0f,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 44.dp)
-                .height(6.dp),
-        )
-
-        Spacer(Modifier.height(20.dp))
-
-        // Scrollable content: setup notice, model pickers, transcripts
         Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxSize()
+                .padding(top = 42.dp, bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (!a11yConnected || !hasKey) {
-                SetupBanner(
-                    needsAccessibility = !a11yConnected,
-                    needsKey = !hasKey,
-                    onClick = onOpenSettings,
-                )
-            }
-
-            ModelPickersCard(
-                controller = controller,
-                enabled = canConfigure,
-                onOpenActionPicker = onOpenActionPicker,
-            )
-
-            utterances.forEach { text ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = StardiveCard,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+            // Professional top header bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Stardive",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp,
+                            ),
+                            color = StardiveTextPrimary,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StardiveCyan.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StardiveCyan.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = "PRO",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                    fontSize = 9.sp,
+                                ),
+                                color = StardiveCyan,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.White,
-                        modifier = Modifier.padding(14.dp),
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StardiveTextSecondary,
+                    )
+                }
+
+                // 1-tap Live Logs button with error indicator dot
+                Box {
+                    IconButton(
+                        onClick = onOpenLogs,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(StardiveCard)
+                            .border(1.dp, StardiveBorder, CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BugReport,
+                            contentDescription = "Live Logs & Diagnostics",
+                            tint = if (errorCount > 0) StardiveRed else StardiveCyan,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (errorCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(StardiveRed)
+                                .border(1.5.dp, StardiveBackground, CircleShape),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                IconButton(
+                    onClick = onOpenSettings,
+                    enabled = canConfigure,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(StardiveCard)
+                        .border(1.dp, StardiveBorder, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Settings,
+                        contentDescription = "Settings",
+                        tint = if (canConfigure) StardiveTextPrimary else Color.Gray,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
 
-            if (isRunning && heard.isNotEmpty() && heard != utterances.lastOrNull()) {
+            Spacer(Modifier.height(14.dp))
+
+            // Readiness status chips row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusChip("Accessibility", a11yConnected, StardiveGreen, StardiveOrange)
+                StatusChip("Overlay", hasOverlay, StardiveGreen, StardiveOrange)
+                StatusChip("API Key", hasKey, StardiveGreen, StardiveRed)
+                if (isMirroring) {
+                    StatusChip("LIVE $mirrorFrames", true, StardiveGreen, StardiveGreen)
+                }
+                if (latencyBadge.isNotEmpty()) {
+                    StatusChip("⚡ $latencyBadge", true, StardiveCyan, StardiveCyan)
+                } else if (turboMode) {
+                    StatusChip("⚡ Turbo", true, StardiveCyan, StardiveCyan)
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Scrollable workspace
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Hero Voice Orb Card
+                HeroVoiceCard(
+                    isRunning = isRunning,
+                    isStarting = isStarting,
+                    label = label,
+                    heard = heard,
+                    level = if (isRunning) level else 0f,
+                )
+
+                if (!a11yConnected || !hasKey) {
+                    SetupBanner(
+                        needsAccessibility = !a11yConnected,
+                        needsKey = !hasKey,
+                        onClick = onOpenSettings,
+                    )
+                }
+
+                ModelPickersCard(
+                    controller = controller,
+                    enabled = canConfigure,
+                    onOpenActionPicker = onOpenActionPicker,
+                )
+
+                // Persistent conversation memory header + recent bubbles
+                if (utterances.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(
+                                Icons.Filled.History,
+                                contentDescription = null,
+                                tint = StardiveIndigo,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "CONVERSATION MEMORY",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.7.sp,
+                                ),
+                                color = StardiveTextSecondary,
+                            )
+                        }
+                        Text(
+                            text = "${memoryEntries.size} saved",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StardiveIndigo,
+                        )
+                    }
+
+                    utterances.takeLast(6).reversed().forEach { text ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = StardiveCard,
+                            border = BorderStroke(1.dp, StardiveBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StardiveTextPrimary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+            }
+
+            if (problem.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StardiveRed.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, StardiveRed.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .clickable { onOpenLogs() },
+                ) {
+                    Text(
+                        text = "$problem  (Tap to view logs)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFFB4C0),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Primary Talk / Stop CTA button
+            Button(
+                onClick = {
+                    if (isRunning || isStarting) controller.stopAsync() else onTalkClicked()
+                },
+                enabled = !isStopping,
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isRunning || isStarting) StardiveRed else StardiveBlue,
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .height(58.dp),
+            ) {
+                Icon(
+                    imageVector = if (isRunning || isStarting) Icons.Filled.Stop else Icons.Filled.Mic,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    text = heard,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = StardiveTextSecondary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    text = buttonTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
-        }
 
-        if (problem.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = problem,
-                style = MaterialTheme.typography.bodySmall,
-                color = StardiveRed,
+                text = "Developed by Pawan Kumar Bhagaus · v${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelSmall,
+                color = StardiveTextSecondary.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
         }
+    }
+}
 
-        Spacer(Modifier.height(8.dp))
+@Composable
+private fun HeroVoiceCard(
+    isRunning: Boolean,
+    isStarting: Boolean,
+    label: String,
+    heard: String,
+    level: Float,
+) {
+    val active = isRunning || isStarting
+    val infinite = rememberInfiniteTransition(label = "orbPulse")
+    val pulse by infinite.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "pulseScale",
+    )
+    val orbScale = if (active) pulse + (level * 0.14f) else 1f
+    val accent = when {
+        isStarting -> StardiveOrange
+        isRunning -> StardiveCyan
+        else -> StardiveBlue
+    }
 
-        // Primary Talk / Stop CTA button
-        Button(
-            onClick = {
-                if (isRunning || isStarting) controller.stopAsync() else onTalkClicked()
-            },
-            enabled = !isStopping,
-            shape = RoundedCornerShape(18.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (isRunning || isStarting) StardiveRed else StardiveBlue,
-                contentColor = Color.White,
-            ),
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = StardiveCard,
+        border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.42f) else StardiveBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .height(60.dp),
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = if (active) 0.16f else 0.08f), Color.Transparent),
+                        radius = 480f,
+                    ),
+                )
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(
-                imageVector = if (isRunning || isStarting) Icons.Filled.Stop else Icons.Filled.GraphicEq,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-            )
-            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .scale(orbScale)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(accent.copy(alpha = 0.9f), StardiveIndigo.copy(alpha = 0.85f)),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.GraphicEq,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
             Text(
-                text = buttonTitle,
+                text = if (active) label else "Tap Start Talking",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = StardiveTextPrimary,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = when {
+                    heard.isNotEmpty() -> "“$heard”"
+                    active -> "Listening in English & Hinglish…"
+                    else -> "Full-screen AI control with live cursor & memory"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (heard.isNotEmpty()) StardiveCyan else StardiveTextSecondary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(14.dp))
+            LevelBar(
+                level = level,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp),
             )
         }
+    }
+}
 
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = "Developed by Pawan Kumar Bhagaus",
-            style = MaterialTheme.typography.labelSmall,
-            color = StardiveTextSecondary.copy(alpha = 0.72f),
-            textAlign = TextAlign.Center,
-        )
+@Composable
+private fun StatusChip(label: String, ok: Boolean, okColor: Color, badColor: Color) {
+    val color = if (ok) okColor else badColor
+    Surface(
+        shape = CircleShape,
+        color = color.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = color,
+            )
+        }
     }
 }
 
@@ -296,7 +531,8 @@ private fun SetupBanner(
     }
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = StardiveOrange.copy(alpha = 0.14f),
+        color = StardiveOrange.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, StardiveOrange.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
@@ -315,7 +551,7 @@ private fun SetupBanner(
             Text(
                 text = msg,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFFFE4C4),
+                color = Color(0xFFFDE68A),
                 modifier = Modifier.weight(1f),
             )
             Icon(
@@ -345,39 +581,47 @@ fun ModelPickersCard(
             ?: controller.actionCatalog.model(c.id).name
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = StardiveCard,
+            border = BorderStroke(1.dp, StardiveBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {
-                // Actions row
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 54.dp)
                         .clickable(enabled = enabled, onClick = onOpenActionPicker)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.TouchApp,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(StardiveBlue.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.TouchApp,
+                            contentDescription = null,
+                            tint = StardiveBlue,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                     Spacer(Modifier.width(12.dp))
                     Text(
                         text = "Actions",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.White,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = StardiveTextPrimary,
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = actionTitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = StardiveBlue,
+                        color = StardiveCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -391,37 +635,44 @@ fun ModelPickersCard(
                 }
 
                 HorizontalDivider(
-                    color = Color(0x1FFFFFFF),
-                    modifier = Modifier.padding(start = 48.dp),
+                    color = StardiveBorder,
+                    modifier = Modifier.padding(start = 60.dp),
                 )
 
-                // Voice input row
                 Box {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 52.dp)
+                            .heightIn(min = 54.dp)
                             .clickable(enabled = enabled) { voiceMenuOpen = true }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(StardiveIndigo.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = null,
+                                tint = StardiveIndigo,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Spacer(Modifier.width(12.dp))
                         Text(
                             text = "Voice input",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = StardiveTextPrimary,
                         )
                         Spacer(Modifier.weight(1f))
                         Text(
                             text = voiceChoice.title,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = StardiveBlue,
+                            color = StardiveCyan,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -437,6 +688,7 @@ fun ModelPickersCard(
                     DropdownMenu(
                         expanded = voiceMenuOpen,
                         onDismissRequest = { voiceMenuOpen = false },
+                        containerColor = StardiveCardElevated,
                     ) {
                         listOf(VoiceChoice.Automatic, VoiceChoice.Soniox, VoiceChoice.AndroidSpeech).forEach { choice ->
                             DropdownMenuItem(
@@ -501,14 +753,16 @@ private fun LevelBar(level: Float, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(Color(0x1FFFFFFF)),
+            .background(Color(0x1EFFFFFF)),
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(animated.coerceAtLeast(0.02f))
+                .fillMaxWidth(animated.coerceAtLeast(0.03f))
                 .height(6.dp)
                 .clip(CircleShape)
-                .background(StardiveCyan),
+                .background(
+                    Brush.horizontalGradient(listOf(StardiveBlue, StardiveCyan)),
+                ),
         )
     }
 }

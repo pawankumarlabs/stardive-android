@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
                             MainScreen(
                                 controller = controller,
                                 onOpenSettings = { navController.navigate("settings") },
+                                onOpenLogs = { navController.navigate("taps") },
                                 onOpenActionPicker = { navController.navigate("actions") },
                                 onTalkClicked = { startWithPermissions() },
                             )

@@ -206,6 +206,25 @@ class SessionController private constructor(private val context: Context) {
         TapLog.clear()
     }
 
+    fun buildDiagnosticsReport(): String {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val statusSummary = buildString {
+            append("a11y=").append(StardiveAccessibilityService.isConnected.value)
+            append(" overlay=").append(hasOverlayPermission())
+            append(" batteryUnrestricted=").append(pm.isIgnoringBatteryOptimizations(appContext.packageName))
+            append(" mirror=").append(screenMirror.isMirroring.value)
+            append(" turbo=").append(_turboMode.value)
+            append(" memory=").append(memory.enabled.value).append("(").append(memory.entries.value.size).append(")")
+            append(" voice=").append(_voiceChoice.value.title)
+            append(" running=").append(_isRunning.value)
+        }
+        return com.stardive.android.accessibility.DiagLog.exportReport(
+            appVersion = com.stardive.android.BuildConfig.VERSION_NAME,
+            statusSummary = statusSummary,
+            recentTaps = TapLog.entries.value,
+        )
+    }
+
     fun hasOverlayPermission(): Boolean = Settings.canDrawOverlays(appContext)
     fun hasOpenRouterKey(): Boolean = SecretStore.get(appContext, SecretStore.Name.OPENROUTER) != null
     fun hasSonioxKey(): Boolean = SecretStore.get(appContext, SecretStore.Name.SONIOX) != null
@@ -296,6 +315,13 @@ class SessionController private constructor(private val context: Context) {
                 onTurnRecorded = { said, summary, app ->
                     memory.record(said, summary, app)
                 },
+                onLog = { tag, message ->
+                    com.stardive.android.accessibility.DiagLog.log(tag, message)
+                },
+            )
+            com.stardive.android.accessibility.DiagLog.log(
+                "SYS",
+                "Session starting · voice=${_voiceChoice.value.title} · turbo=$turbo · mirror=$hasMirrorGrant",
             )
             agentLoop = loop
             recognizer = speech
