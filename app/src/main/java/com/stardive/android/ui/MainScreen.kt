@@ -272,6 +272,14 @@ fun MainScreen(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
             )
         }
+
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Developed by Pawan Kumar Bhagaus",
+            style = MaterialTheme.typography.labelSmall,
+            color = StardiveTextSecondary.copy(alpha = 0.72f),
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

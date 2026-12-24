@@ -48,6 +48,7 @@ class SessionController private constructor(private val context: Context) {
     private val prefs = appContext.getSharedPreferences("stardive_prefs", Context.MODE_PRIVATE)
 
     val actionCatalog = ActionCatalog(appContext)
+    val memory = ConversationMemory(appContext)
     val screenMirror = ScreenMirrorManager(appContext)
     val cursorOverlay = com.stardive.android.overlay.AgentCursorOverlay(appContext)
     val numberBadges = com.stardive.android.overlay.NumberBadgesOverlay(appContext)
@@ -76,6 +77,9 @@ class SessionController private constructor(private val context: Context) {
     private val _cursorEnabled = MutableStateFlow(prefs.getBoolean("cursorEnabled", true))
     val cursorEnabled: StateFlow<Boolean> = _cursorEnabled.asStateFlow()
 
+    val memoryEnabled: StateFlow<Boolean> = memory.enabled
+    val memoryEntries: StateFlow<List<MemoryEntry>> = memory.entries
+
     private val _lastLatencyBadge = MutableStateFlow("")
     val lastLatencyBadge: StateFlow<String> = _lastLatencyBadge.asStateFlow()
 
@@ -94,7 +98,7 @@ class SessionController private constructor(private val context: Context) {
     private val _heard = MutableStateFlow("")
     val heard: StateFlow<String> = _heard.asStateFlow()
 
-    private val _utterances = MutableStateFlow<List<String>>(emptyList())
+    private val _utterances = MutableStateFlow<List<String>>(memory.recentUtterances())
     val utterances: StateFlow<List<String>> = _utterances.asStateFlow()
 
     private val _level = MutableStateFlow(0f)
@@ -172,6 +176,30 @@ class SessionController private constructor(private val context: Context) {
         _cursorEnabled.value = enabled
         cursorOverlay.enabled = enabled
         prefs.edit().putBoolean("cursorEnabled", enabled).apply()
+    }
+
+    fun setMemoryEnabled(enabled: Boolean) {
+        memory.setEnabled(enabled)
+        if (!enabled) {
+            _utterances.value = emptyList()
+        } else {
+            _utterances.value = memory.recentUtterances()
+        }
+        com.stardive.android.accessibility.DiagLog.log("MEM", "Memory ${if (enabled) "enabled" else "paused"}")
+    }
+
+    fun clearMemory() {
+        memory.clear()
+        _utterances.value = emptyList()
+        com.stardive.android.accessibility.DiagLog.log("MEM", "Conversation memory cleared")
+    }
+
+    fun onNetworkAvailable() {
+        val openRouterKey = SecretStore.get(appContext, SecretStore.Name.OPENROUTER) ?: return
+        scope.launch(Dispatchers.IO) {
+            ChatCompletionsActionModel.prewarm(openRouterKey)
+            com.stardive.android.accessibility.DiagLog.log("NET", "Network active — prewarmed HTTP/2 pool")
+        }
     }
 
     fun clearTaps() {
@@ -260,11 +288,21 @@ class SessionController private constructor(private val context: Context) {
                 tapGatherPauseMs = if (turbo) 20L else 40L,
                 outcomePauseMs = if (turbo) 600L else 1200L,
             )
-            val loop = AgentLoop(phone = phoneControl, model = actionModel, config = loopConfig)
+            val loop = AgentLoop(
+                phone = phoneControl,
+                model = actionModel,
+                config = loopConfig,
+                memoryProvider = { memory.promptSummary() },
+                onTurnRecorded = { said, summary, app ->
+                    memory.record(said, summary, app)
+                },
+            )
             agentLoop = loop
             recognizer = speech
             _heard.value = ""
-            _utterances.value = emptyList()
+            if (memory.enabled.value && _utterances.value.isEmpty()) {
+                _utterances.value = memory.recentUtterances()
+            }
 
             val initialStatus = AgentStatus(AgentPhase.LISTENING, "Listening")
             overlay.show(initialStatus, mirroring = screenMirror.isMirroring.value)

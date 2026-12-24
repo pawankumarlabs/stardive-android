@@ -8,8 +8,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.stardive.android.R
 import com.stardive.android.data.SessionController
@@ -22,21 +26,78 @@ import com.stardive.android.ui.MainActivity
  *
  * Strictly handles Android 14/15 foreground service rules: only requests
  * FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION after user consent has been granted.
+ * Holds a PARTIAL_WAKE_LOCK while active and watches network recovery so Stardive stays responsive.
  */
 class StardiveSessionService : Service() {
 
     private val notificationManager by lazy {
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     }
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        acquireWakeLock()
+        registerNetworkCallback()
+    }
+
+    override fun onDestroy() {
+        unregisterNetworkCallback()
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "stardive:session").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(3 * 60 * 60 * 1000L) // 3 hours max safety cap
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+    }
+
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    SessionController.get(applicationContext).onNetworkAvailable()
+                }
+            }
+            cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            connectivityManager = cm
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        runCatching {
+            val cb = networkCallback ?: return
+            connectivityManager?.unregisterNetworkCallback(cb)
+        }
+        networkCallback = null
+        connectivityManager = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                releaseWakeLock()
                 SessionController.get(applicationContext).stopAsync()
                 stopSelf()
                 return START_NOT_STICKY

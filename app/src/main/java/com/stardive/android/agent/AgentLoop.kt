@@ -49,6 +49,8 @@ class AgentLoop(
     private val config: AgentLoopConfig = AgentLoopConfig(),
     private val clock: AgentClock = SystemClock(),
     parentScope: CoroutineScope? = null,
+    private val memoryProvider: () -> String = { "" },
+    private val onTurnRecorded: (userSaid: String, summary: String, app: String) -> Unit = { _, _, _ -> },
 ) {
     private val scope: CoroutineScope = parentScope ?: CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     private val ownsScope: Boolean = parentScope == null
@@ -309,6 +311,7 @@ class AgentLoop(
             if (ok) {
                 lock.withLock { unsettledSinceMs = clock.nowMs() }
                 _lastLatencyMs.value = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                onTurnRecorded(heard, "Tapped #$number", obs?.appBundleID.orEmpty())
                 emit(AgentStatuses.done("Tapped #$number"))
                 returnToListening()
             } else {
@@ -334,6 +337,8 @@ class AgentLoop(
             if (ok) {
                 lock.withLock { unsettledSinceMs = clock.nowMs() }
                 _lastLatencyMs.value = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                val app = if (action is Action.SearchInApp) action.app else ""
+                onTurnRecorded(heard, action.statusLabel, app)
                 emit(AgentStatuses.done(action.statusLabel))
                 returnToListening()
             } else {
@@ -361,6 +366,7 @@ class AgentLoop(
             if (opened) {
                 lock.withLock { unsettledSinceMs = clock.nowMs() }
                 _lastLatencyMs.value = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                onTurnRecorded(heard, "Opened $appName", appName)
                 emit(AgentStatuses.done("Opened $appName"))
                 returnToListening()
             } else {
@@ -437,6 +443,10 @@ class AgentLoop(
         turn.metrics.firstActionPerformedAfterMs = turn.firstPerformedAtMs?.let { it - ref }
         turn.metrics.totalTimeMs = clock.nowMs() - ref
         _metrics.tryEmit(turn.metrics)
+        if (!cancelled || turn.isDone) {
+            val summary = turn.answer ?: turn.metrics.outcome
+            onTurnRecorded(turn.metrics.instruction.ifBlank { turn.heard }, summary, turn.lastApp)
+        }
         if (!cancelled) {
             returnToListening()
         }
@@ -566,6 +576,7 @@ class AgentLoop(
     }
 
     private suspend fun runBatch(observation: Observation, turn: Turn): BatchEnd {
+        if (observation.appBundleID.isNotBlank()) turn.lastApp = observation.appBundleID
         currentCoroutineContext().ensureActive()
         if (!sentenceHasEnded(turn) && turn.metrics.earlyModelCalls >= config.maxEarlyModelCalls) {
             while (!sentenceHasEnded(turn)) nextSpeech()
@@ -581,6 +592,7 @@ class AgentLoop(
                     observation = observation,
                     history = a.history.toList(),
                     sentenceUnfinished = isEarly,
+                    memoryContext = memoryProvider(),
                 ),
                 isEarly,
                 a.spoken,
@@ -1052,6 +1064,7 @@ class AgentLoop(
         var missedPoint: MissedPoint? = null,
         var answer: String? = null,
         var isDone: Boolean = false,
+        var lastApp: String = "",
     )
 
     private data class Glance(

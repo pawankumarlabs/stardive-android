@@ -155,6 +155,7 @@ data class ModelRequest(
     val observation: Observation,
     val history: List<CompletedStep> = emptyList(),
     val sentenceUnfinished: Boolean = false,
+    val memoryContext: String = "",
 )
 
 data class ModelTiming(

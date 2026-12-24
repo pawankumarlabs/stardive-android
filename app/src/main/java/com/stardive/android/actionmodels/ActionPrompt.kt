@@ -60,6 +60,7 @@ Critical rules:
 - type needs a focused field: tap the field first unless the keyboard is up.
 - Right before an action that sends, posts, pays, buys or deletes, emit confirm "<what it will do>".
 - Answer questions with say, from what is on the screen.
+- CONVERSATION MEMORY: Use "Recent conversation memory" when the user refers to earlier turns (e.g. "wohi", "aage badhao", "jo pehle bola tha", "continue", "same one"). Still treat fresh unrelated commands independently.
 - An instruction marked unfinished is cut off mid-sentence: emit only certain steps (like opening the app named), or just: wait
 - When the instruction is complete, or your actions will complete it, end with done.
 """.trimIndent()
@@ -68,6 +69,10 @@ Critical rules:
     fun userText(request: ModelRequest, coordinates: ModelCoordinates = ModelCoordinates.POINTS): String {
         val obs = request.observation
         val sb = StringBuilder()
+        if (request.memoryContext.isNotBlank()) {
+            sb.append("Recent conversation memory (prior turns — continue naturally if user refers back):\n")
+            sb.append(request.memoryContext.trim()).append("\n\n")
+        }
         if (request.sentenceUnfinished) {
             sb.append("Instruction (unfinished, user still speaking): ").append(request.instruction).append('\n')
         } else {

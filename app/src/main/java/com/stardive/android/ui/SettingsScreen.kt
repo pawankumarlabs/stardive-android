@@ -1,7 +1,9 @@
 package com.stardive.android.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,11 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.stardive.android.BuildConfig
 import com.stardive.android.data.KeyProvider
 import com.stardive.android.data.SessionController
 import com.stardive.android.ui.theme.StardiveBackground
@@ -77,8 +83,14 @@ fun SettingsScreen(
     val context = LocalContext.current
     val skipCountdowns by controller.skipActionCountdowns.collectAsState()
     val turboMode by controller.turboMode.collectAsState()
+    val memoryEnabled by controller.memoryEnabled.collectAsState()
+    val memoryEntries by controller.memoryEntries.collectAsState()
     val a11yConnected by controller.accessibilityConnected.collectAsState()
     val hasOverlay = remember(a11yConnected) { Settings.canDrawOverlays(context) }
+    val ignoringBattery = remember(a11yConnected) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
     var showCountdownWarning by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -142,6 +154,24 @@ fun SettingsScreen(
                                     Uri.parse("package:${context.packageName}"),
                                 )
                                 context.startActivity(intent)
+                            },
+                        )
+                        HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(start = 62.dp))
+                        PermissionRow(
+                            icon = Icons.Filled.BatteryChargingFull,
+                            tint = StardiveGreen,
+                            title = "Keep Running in Background",
+                            subtitle = "Disable battery limits so Stardive stays online",
+                            enabled = ignoringBattery,
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                runCatching { context.startActivity(intent) }
+                                    .onFailure {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    }
                             },
                         )
                     }
@@ -324,6 +354,126 @@ fun SettingsScreen(
                             contentDescription = null,
                             tint = StardiveTextSecondary,
                         )
+                    }
+                }
+            }
+
+            // Conversation Memory section
+            SectionBlock(
+                title = "Conversation Memory",
+                footer = "Stardive saves your recent commands and outcomes locally so it remembers where you left off even after you tap Stop or reopen the app.",
+            ) {
+                Surface(shape = RoundedCornerShape(16.dp), color = StardiveCard) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(StardiveIndigo),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.History, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Remember conversation",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = if (memoryEntries.isEmpty()) "No saved turns yet" else "${memoryEntries.size} saved turns on device",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StardiveTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = memoryEnabled,
+                                onCheckedChange = { controller.setMemoryEnabled(it) },
+                            )
+                        }
+                        HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(start = 62.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = memoryEntries.isNotEmpty()) { controller.clearMemory() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Clear memory",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (memoryEntries.isNotEmpty()) StardiveRed else StardiveTextSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${memoryEntries.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StardiveTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // About / Developer section
+            SectionBlock(title = "About") {
+                Surface(shape = RoundedCornerShape(16.dp), color = StardiveCard) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(StardiveBlue),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Developer",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StardiveTextSecondary,
+                                )
+                                Text(
+                                    text = "Pawan Kumar Bhagaus",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(start = 62.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Version",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = BuildConfig.VERSION_NAME,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StardiveTextSecondary,
+                            )
+                        }
                     }
                 }
             }
