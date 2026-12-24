@@ -250,7 +250,7 @@ fun SettingsScreen(
                                         if (actionChoice is ActionChoice.Model && actionChoice.primaryId.contains("gemini", ignoreCase = true)) {
                                             activeModelObj.name
                                         } else {
-                                            "Gemini 2.5 Flash (Direct)"
+                                            "Gemini 3.5 Flash-Lite (Direct)"
                                         }
                                     } else if (actionChoice == ActionChoice.Automatic) {
                                         "Automatic · ${activeModelObj.name}"

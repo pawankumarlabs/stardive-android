@@ -135,7 +135,9 @@ sealed class LocalCommand {
                 "home", "go home", "home screen", "go to home", "home pe jao", "home jao", "main screen",
                 -> Home
 
-                "back", "go back", "peeche", "piche", "peeche jao", "piche jao", "wapas", "wapas jao", "back jao", "back karo",
+                "back", "go back", "peeche", "piche", "peeche jao", "piche jao", "wapas", "wapas jao",
+                "back jao", "back karo", "back kar do", "back kardo", "back kar", "back kr", "back krdo",
+                "back kar de", "peeche kar do", "piche kar do", "wapas kar do", "pack kar do", "pack karo",
                 -> Back
 
                 "scroll down", "page down", "down scroll", "neeche scroll", "niche scroll",

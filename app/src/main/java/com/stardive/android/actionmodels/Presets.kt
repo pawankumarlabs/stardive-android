@@ -33,10 +33,10 @@ enum class ActionPreset(val modelId: String, val title: String) {
 }
 
 enum class GeminiPreset(val modelId: String, val title: String) {
-    FLASH("gemini-2.5-flash", "Gemini 2.5 Flash (Direct)"),
-    FLASH_LITE("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite (Fastest)"),
-    FLASH_2("gemini-2.0-flash", "Gemini 2.0 Flash (Stable)"),
-    PRO("gemini-2.5-pro", "Gemini 2.5 Pro");
+    FLASH_LITE("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite (Direct)"),
+    HELIUM("gemini-helium", "Gemini Helium (Free Tier)"),
+    FLASH("gemini-3.8-flash", "Gemini 3.8 Flash"),
+    FLASH_25_LITE("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite");
 
     companion object {
         fun fromId(id: String): GeminiPreset? = entries.firstOrNull { it.modelId == id }
@@ -48,11 +48,11 @@ object ActionModelPresets {
     const val GEMINI_OPENAI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
     fun geminiModel(
-        id: String = GeminiPreset.FLASH.modelId,
+        id: String = GeminiPreset.FLASH_LITE.modelId,
         apiKey: String,
         turboMode: Boolean = true,
     ): ChatCompletionsActionModel {
-        val cleanId = id.removePrefix("google/")
+        val cleanId = id.removePrefix("google/").removePrefix("models/")
         val extraBody = mutableMapOf<String, JsonElement>(
             "max_tokens" to JsonPrimitive(if (turboMode) 256 else 512),
         )

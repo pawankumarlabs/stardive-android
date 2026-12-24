@@ -234,7 +234,12 @@ class ChatCompletionsActionModel(
         internal fun parseServerMessage(body: String): String? {
             if (body.isBlank()) return null
             return try {
-                val obj = json.parseToJsonElement(body).jsonObject
+                val parsed = json.parseToJsonElement(body)
+                val obj = when (parsed) {
+                    is JsonObject -> parsed
+                    is kotlinx.serialization.json.JsonArray -> parsed.firstOrNull() as? JsonObject
+                    else -> null
+                } ?: return body.trim().take(500).ifEmpty { null }
                 val errObj = obj["error"] as? JsonObject
                 errObj?.get("message")?.jsonPrimitive?.contentOrNull
                     ?: obj["message"]?.jsonPrimitive?.contentOrNull

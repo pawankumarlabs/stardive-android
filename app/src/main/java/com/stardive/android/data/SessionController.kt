@@ -339,11 +339,13 @@ class SessionController private constructor(private val context: Context) {
             val useGemini = geminiKey != null
             val (primary, fallback) = if (useGemini) {
                 val selectedId = if (_actionChoice.value is ActionChoice.Model &&
-                    (_actionChoice.value.primaryId.contains("gemini", ignoreCase = true))
+                    (_actionChoice.value.primaryId.contains("gemini", ignoreCase = true)) &&
+                    !_actionChoice.value.primaryId.contains("2.0-flash") &&
+                    !_actionChoice.value.primaryId.contains("2.5-flash")
                 ) {
                     _actionChoice.value.primaryId
                 } else {
-                    com.stardive.android.actionmodels.GeminiPreset.FLASH.modelId
+                    com.stardive.android.actionmodels.GeminiPreset.FLASH_LITE.modelId
                 }
                 val p = com.stardive.android.actionmodels.ActionModelPresets.geminiModel(
                     id = selectedId,
@@ -351,7 +353,7 @@ class SessionController private constructor(private val context: Context) {
                     turboMode = turbo,
                 )
                 val f = com.stardive.android.actionmodels.ActionModelPresets.geminiModel(
-                    id = com.stardive.android.actionmodels.GeminiPreset.FLASH_LITE.modelId,
+                    id = com.stardive.android.actionmodels.GeminiPreset.HELIUM.modelId,
                     apiKey = geminiKey,
                     turboMode = turbo,
                 )
