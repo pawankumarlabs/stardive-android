@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stardive</string>
+    <string name="accessibility_service_label">Stardive Voice Agent</string>
+    <string name="accessibility_service_description">Lets Stardive read on-screen controls, take screenshots, and perform taps, typing, and swipes when you give a voice command. Only runs while a Talk session is active.</string>
+    <string name="notification_channel_name">Stardive Session</string>
+    <string name="notification_channel_desc">Shows live status and Stop/Cancel controls while Stardive is listening.</string>
+</resources>

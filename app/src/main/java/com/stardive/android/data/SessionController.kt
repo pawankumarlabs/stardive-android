@@ -1,0 +1,415 @@
+package com.stardive.android.data
+
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import com.stardive.android.accessibility.AndroidPhoneControl
+import com.stardive.android.accessibility.AppLauncher
+import com.stardive.android.accessibility.ScreenMirrorManager
+import com.stardive.android.accessibility.StardiveAccessibilityService
+import com.stardive.android.accessibility.TapLog
+import com.stardive.android.actionmodels.ChatCompletionsActionModel
+import com.stardive.android.actionmodels.FallbackActionModel
+import com.stardive.android.actionmodels.RetryingActionModel
+import com.stardive.android.agent.AgentLoop
+import com.stardive.android.agent.AgentLoopConfig
+import com.stardive.android.overlay.FloatingPillOverlay
+import com.stardive.android.overlay.StardiveSessionService
+import com.stardive.android.protocol.ActionModel
+import com.stardive.android.protocol.AgentPhase
+import com.stardive.android.protocol.AgentStatus
+import com.stardive.android.protocol.SpeechEvent
+import com.stardive.android.protocol.SpeechRecognizing
+import com.stardive.android.speech.AndroidSpeechRecognizer
+import com.stardive.android.speech.MicCapture
+import com.stardive.android.speech.OpenRouterSpeechRecognizer
+import com.stardive.android.speech.SonioxSpeechRecognizer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
+
+/**
+ * Coordinates the live voice session:
+ * MicCapture -> SpeechRecognizer -> AgentLoop -> AndroidPhoneControl (powered by live ScreenMirrorManager)
+ * + FloatingPillOverlay + StardiveSessionService.
+ */
+class SessionController private constructor(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val prefs = appContext.getSharedPreferences("stardive_prefs", Context.MODE_PRIVATE)
+
+    val actionCatalog = ActionCatalog(appContext)
+    val screenMirror = ScreenMirrorManager(appContext)
+    val cursorOverlay = com.stardive.android.overlay.AgentCursorOverlay(appContext)
+    val numberBadges = com.stardive.android.overlay.NumberBadgesOverlay(appContext)
+    private val phoneControl = AndroidPhoneControl(
+        appContext,
+        screenMirror = screenMirror,
+        cursorOverlay = cursorOverlay,
+        numberBadges = numberBadges,
+    )
+
+    private val _actionChoice = MutableStateFlow(ActionChoice.fromRaw(prefs.getString("actionChoice", null)))
+    val actionChoice: StateFlow<ActionChoice> = _actionChoice.asStateFlow()
+
+    private val _voiceChoice = MutableStateFlow(VoiceChoice.fromRaw(prefs.getString("voiceChoice", null)))
+    val voiceChoice: StateFlow<VoiceChoice> = _voiceChoice.asStateFlow()
+
+    private val _skipActionCountdowns = MutableStateFlow(prefs.getBoolean("skipActionCountdowns", false))
+    val skipActionCountdowns: StateFlow<Boolean> = _skipActionCountdowns.asStateFlow()
+
+    private val _turboMode = MutableStateFlow(prefs.getBoolean("turboMode", true))
+    val turboMode: StateFlow<Boolean> = _turboMode.asStateFlow()
+
+    private val _mirrorEnabled = MutableStateFlow(prefs.getBoolean("mirrorEnabled", true))
+    val mirrorEnabled: StateFlow<Boolean> = _mirrorEnabled.asStateFlow()
+
+    private val _cursorEnabled = MutableStateFlow(prefs.getBoolean("cursorEnabled", true))
+    val cursorEnabled: StateFlow<Boolean> = _cursorEnabled.asStateFlow()
+
+    private val _lastLatencyBadge = MutableStateFlow("")
+    val lastLatencyBadge: StateFlow<String> = _lastLatencyBadge.asStateFlow()
+
+    private val _isRunning = MutableStateFlow(false)
+    val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+    private val _isStarting = MutableStateFlow(false)
+    val isStarting: StateFlow<Boolean> = _isStarting.asStateFlow()
+
+    private val _isStopping = MutableStateFlow(false)
+    val isStopping: StateFlow<Boolean> = _isStopping.asStateFlow()
+
+    private val _label = MutableStateFlow("Listening")
+    val label: StateFlow<String> = _label.asStateFlow()
+
+    private val _heard = MutableStateFlow("")
+    val heard: StateFlow<String> = _heard.asStateFlow()
+
+    private val _utterances = MutableStateFlow<List<String>>(emptyList())
+    val utterances: StateFlow<List<String>> = _utterances.asStateFlow()
+
+    private val _level = MutableStateFlow(0f)
+    val level: StateFlow<Float> = _level.asStateFlow()
+
+    private val _problem = MutableStateFlow("")
+    val problem: StateFlow<String> = _problem.asStateFlow()
+
+    val recentTaps: StateFlow<List<String>> = TapLog.entries
+    val diagLogs: StateFlow<List<String>> = com.stardive.android.accessibility.DiagLog.entries
+    val accessibilityConnected: StateFlow<Boolean> = StardiveAccessibilityService.isConnected
+    val isMirroring: StateFlow<Boolean> = screenMirror.isMirroring
+    val mirrorFrameCount: StateFlow<Long> = screenMirror.frameCount
+
+    val canConfigure: Boolean get() = !_isRunning.value && !_isStarting.value && !_isStopping.value
+
+    private val overlay = FloatingPillOverlay(
+        context = appContext,
+        onStop = { stopAsync() },
+        onCancelCountdown = { cancelCountdownAsync() },
+        onToggleNumbers = { toggleNumbers() },
+    )
+
+    fun toggleNumbers() {
+        if (numberBadges.isVisible.value) {
+            numberBadges.hide()
+            com.stardive.android.accessibility.DiagLog.log("UI", "Numbers hidden")
+        } else {
+            val service = StardiveAccessibilityService.instance.value ?: return
+            val (elements, _, _) = service.readElements()
+            numberBadges.show(elements)
+            com.stardive.android.accessibility.DiagLog.log("UI", "Numbers shown (${elements.size.coerceAtMost(48)})")
+        }
+    }
+
+    private var agentLoop: AgentLoop? = null
+    private var recognizer: SpeechRecognizing? = null
+    private var micCapture: MicCapture? = null
+    private var statusJob: Job? = null
+    private var speechJob: Job? = null
+    private var latencyJob: Job? = null
+    private var mirrorJob: Job? = null
+    private var mirrorReadyDeferred: CompletableDeferred<Unit>? = null
+
+    fun setActionChoice(choice: ActionChoice) {
+        _actionChoice.value = choice
+        prefs.edit().putString("actionChoice", choice.rawValue).apply()
+    }
+
+    fun setVoiceChoice(choice: VoiceChoice) {
+        _voiceChoice.value = choice
+        prefs.edit().putString("voiceChoice", choice.rawValue).apply()
+    }
+
+    fun setSkipActionCountdowns(skip: Boolean) {
+        _skipActionCountdowns.value = skip
+        prefs.edit().putBoolean("skipActionCountdowns", skip).apply()
+    }
+
+    fun setTurboMode(enabled: Boolean) {
+        _turboMode.value = enabled
+        phoneControl.turboMode = enabled
+        prefs.edit().putBoolean("turboMode", enabled).apply()
+    }
+
+    fun setMirrorEnabled(enabled: Boolean) {
+        _mirrorEnabled.value = enabled
+        prefs.edit().putBoolean("mirrorEnabled", enabled).apply()
+        if (!enabled) {
+            screenMirror.stop()
+        }
+    }
+
+    fun setCursorEnabled(enabled: Boolean) {
+        _cursorEnabled.value = enabled
+        cursorOverlay.enabled = enabled
+        prefs.edit().putBoolean("cursorEnabled", enabled).apply()
+    }
+
+    fun clearTaps() {
+        TapLog.clear()
+    }
+
+    fun hasOverlayPermission(): Boolean = Settings.canDrawOverlays(appContext)
+    fun hasOpenRouterKey(): Boolean = SecretStore.get(appContext, SecretStore.Name.OPENROUTER) != null
+    fun hasSonioxKey(): Boolean = SecretStore.get(appContext, SecretStore.Name.SONIOX) != null
+
+    /** Called by [StardiveSessionService] once startForeground(MEDIA_PROJECTION) is active. */
+    fun onMirrorServiceReady() {
+        mirrorReadyDeferred?.complete(Unit)
+    }
+
+    fun startAsync(mirrorResultCode: Int? = null, mirrorData: Intent? = null) {
+        if (_isRunning.value || _isStarting.value || _isStopping.value) return
+        scope.launch { start(mirrorResultCode, mirrorData) }
+    }
+
+    fun stopAsync() {
+        if (!_isRunning.value && !_isStarting.value) return
+        scope.launch { stop() }
+    }
+
+    fun cancelCountdownAsync() {
+        scope.launch { agentLoop?.cancelPendingConfirmation() }
+    }
+
+    suspend fun start(mirrorResultCode: Int? = null, mirrorData: Intent? = null) {
+        _problem.value = ""
+        _lastLatencyBadge.value = ""
+        _isStarting.value = true
+        try {
+            if (!StardiveAccessibilityService.isConnected.value) {
+                _problem.value = "Enable Stardive Accessibility Service in Settings first."
+                return
+            }
+            val openRouterKey = SecretStore.get(appContext, SecretStore.Name.OPENROUTER)
+            if (openRouterKey == null) {
+                _problem.value = "Add your OpenRouter API key in Settings first."
+                return
+            }
+            val sonioxKey = SecretStore.get(appContext, SecretStore.Name.SONIOX)
+            val turbo = _turboMode.value
+            phoneControl.turboMode = turbo
+            cursorOverlay.enabled = _cursorEnabled.value
+
+            // Start foreground service first (Android 14+ requires mediaProjection FGS before getMediaProjection)
+            val hasMirrorGrant = _mirrorEnabled.value && mirrorResultCode != null && mirrorData != null
+            if (hasMirrorGrant) {
+                val ready = CompletableDeferred<Unit>()
+                mirrorReadyDeferred = ready
+                StardiveSessionService.start(appContext, withMirror = true)
+                withTimeoutOrNull(1500L) { ready.await() }
+                mirrorReadyDeferred = null
+                screenMirror.start(mirrorResultCode!!, mirrorData!!, turboMode = turbo)
+            } else {
+                StardiveSessionService.start(appContext, withMirror = false)
+            }
+
+            // Pre-warm OpenRouter HTTP/2 connection + installed app index in background
+            ChatCompletionsActionModel.prewarm(openRouterKey)
+            scope.launch(Dispatchers.IO) {
+                AppLauncher.prewarm(appContext)
+            }
+
+            val (primary, fallback) = actionCatalog.actionModels(_actionChoice.value, openRouterKey, turboMode = turbo)
+            val actionModel: ActionModel = if (fallback != null) {
+                FallbackActionModel(RetryingActionModel(primary, maxAttempts = 1), RetryingActionModel(fallback, maxAttempts = 1))
+            } else {
+                RetryingActionModel(primary, maxAttempts = 1)
+            }
+
+            val speech = createSpeechRecognizer(_voiceChoice.value, openRouterKey, sonioxKey)
+                ?: run {
+                    _problem.value = "Add a Soniox API key in Settings or switch Voice input to Automatic."
+                    return
+                }
+            val usesRawMic = speech !is AndroidSpeechRecognizer
+
+            val loopConfig = AgentLoopConfig(
+                confirmationSeconds = if (_skipActionCountdowns.value) 0 else 3,
+                startsWhileSpeaking = _voiceChoice.value !is VoiceChoice.OpenRouter ||
+                    (_voiceChoice.value as VoiceChoice.OpenRouter).model.isLive,
+                tapGatherPauseMs = if (turbo) 20L else 40L,
+                outcomePauseMs = if (turbo) 600L else 1200L,
+            )
+            val loop = AgentLoop(phone = phoneControl, model = actionModel, config = loopConfig)
+            agentLoop = loop
+            recognizer = speech
+            _heard.value = ""
+            _utterances.value = emptyList()
+
+            val initialStatus = AgentStatus(AgentPhase.LISTENING, "Listening")
+            overlay.show(initialStatus, mirroring = screenMirror.isMirroring.value)
+
+            statusJob = scope.launch {
+                loop.statuses.collect { status ->
+                    _label.value = status.label
+                    val live = screenMirror.isMirroring.value
+                    overlay.update(status, mirroring = live)
+                    StardiveSessionService.update(appContext, status, mirroring = live)
+                    if (status.phase == AgentPhase.CONFIRMING) {
+                        val sec = status.countdown?.let { " ($it)" }.orEmpty()
+                        cursorOverlay.showAction("Confirm$sec: ${status.detail}", risky = true)
+                    } else if (status.phase == AgentPhase.THINKING) {
+                        cursorOverlay.showAction("Thinking…")
+                    }
+                }
+            }
+
+            mirrorJob = scope.launch {
+                screenMirror.isMirroring.collect { live ->
+                    val current = loop.statuses.value
+                    overlay.update(current, mirroring = live)
+                    StardiveSessionService.update(appContext, current, mirroring = live)
+                }
+            }
+
+            latencyJob = scope.launch {
+                loop.lastLatencyMs.collect { ms ->
+                    _lastLatencyBadge.value = when {
+                        ms == null -> ""
+                        ms < 120L -> "Instant (${ms}ms)"
+                        else -> String.format(Locale.US, "%.2fs", ms / 1000.0)
+                    }
+                }
+            }
+
+            speechJob = scope.launch {
+                speech.events.collect { event ->
+                    when (event) {
+                        is SpeechEvent.Partial -> {
+                            _heard.value = event.text
+                            loop.handlePartial(event.text)
+                        }
+                        is SpeechEvent.Utterance -> {
+                            _heard.value = event.text
+                            _utterances.value = (_utterances.value + event.text).takeLast(12)
+                            com.stardive.android.accessibility.DiagLog.log("VOICE", event.text)
+                            loop.handleUtterance(event.text)
+                        }
+                        is SpeechEvent.Failed -> {
+                            com.stardive.android.accessibility.DiagLog.log("ERR", event.reason)
+                            _problem.value = event.reason
+                            stop()
+                        }
+                    }
+                }
+            }
+
+            speech.start(16_000)
+
+            if (usesRawMic) {
+                val mic = MicCapture(
+                    sampleRate = 16_000,
+                    onAudio = { pcm -> speech.append(pcm) },
+                    onLevel = { lvl -> _level.value = lvl },
+                )
+                if (!mic.start()) {
+                    _problem.value = "Could not open the microphone. Check permissions."
+                    stop()
+                    return
+                }
+                micCapture = mic
+            }
+
+            _isRunning.value = true
+            _label.value = "Listening"
+        } catch (e: Exception) {
+            _problem.value = e.message ?: "Failed to start session."
+            stop()
+        } finally {
+            _isStarting.value = false
+        }
+    }
+
+    suspend fun stop() {
+        if (_isStopping.value) return
+        _isStopping.value = true
+        try {
+            micCapture?.stop()
+            micCapture = null
+            _level.value = 0f
+
+            speechJob?.cancel()
+            speechJob = null
+            runCatching { recognizer?.stop() }
+            recognizer = null
+
+            statusJob?.cancel()
+            statusJob = null
+            mirrorJob?.cancel()
+            mirrorJob = null
+            latencyJob?.cancel()
+            latencyJob = null
+            runCatching { agentLoop?.stop() }
+            agentLoop?.close()
+            agentLoop = null
+
+            mirrorReadyDeferred?.cancel()
+            mirrorReadyDeferred = null
+            screenMirror.stop()
+
+            numberBadges.hide()
+            cursorOverlay.hide()
+            overlay.hide()
+            StardiveSessionService.stop(appContext)
+            _isRunning.value = false
+            _label.value = "Listening"
+        } finally {
+            _isStopping.value = false
+        }
+    }
+
+    private fun createSpeechRecognizer(
+        choice: VoiceChoice,
+        openRouterKey: String,
+        sonioxKey: String?,
+    ): SpeechRecognizing? = when (choice) {
+        VoiceChoice.Automatic -> if (sonioxKey != null) {
+            SonioxSpeechRecognizer(sonioxKey)
+        } else {
+            AndroidSpeechRecognizer(appContext)
+        }
+        VoiceChoice.Soniox -> sonioxKey?.let { SonioxSpeechRecognizer(it) }
+        VoiceChoice.AndroidSpeech -> AndroidSpeechRecognizer(appContext)
+        is VoiceChoice.OpenRouter -> OpenRouterSpeechRecognizer(openRouterKey, choice.model)
+    }
+
+    companion object {
+        @Volatile
+        private var instance: SessionController? = null
+
+        fun get(context: Context): SessionController =
+            instance ?: synchronized(this) {
+                instance ?: SessionController(context.applicationContext).also { instance = it }
+            }
+    }
+}

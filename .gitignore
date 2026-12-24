@@ -1,0 +1,23 @@
+# Gradle & Android build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+*.dex
+*.class
+
+# Local machine config
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Signing & secrets
+*.jks
+*.keystore
+keystore.properties
+oauth.properties
+*.env
+.env*
