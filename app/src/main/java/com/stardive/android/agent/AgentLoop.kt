@@ -52,12 +52,16 @@ class AgentLoop(
     private val memoryProvider: () -> String = { "" },
     private val onTurnRecorded: (userSaid: String, summary: String, app: String) -> Unit = { _, _, _ -> },
     private val onLog: (tag: String, message: String) -> Unit = { _, _ -> },
+    private val taskStateStore: TaskStateStore? = null,
 ) {
     private val scope: CoroutineScope = parentScope ?: CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     private val ownsScope: Boolean = parentScope == null
 
     private val _statuses = MutableStateFlow(AgentStatuses.listening)
     val statuses: StateFlow<AgentStatus> = _statuses.asStateFlow()
+
+    private val _taskState = MutableStateFlow<AgentTaskState?>(taskStateStore?.load())
+    val taskState: StateFlow<AgentTaskState?> = _taskState.asStateFlow()
 
     private val _lastLatencyMs = MutableStateFlow<Long?>(null)
     val lastLatencyMs: StateFlow<Long?> = _lastLatencyMs.asStateFlow()
@@ -66,6 +70,7 @@ class AgentLoop(
     val metrics: SharedFlow<TaskMetrics> = _metrics.asSharedFlow()
 
     private val lock = Mutex()
+    private val loopGuard = LoopGuard()
     private var lastStatus: AgentStatus = AgentStatuses.listening
     private var assignment: Assignment? = null
     private var assignmentCount = 0
@@ -81,6 +86,20 @@ class AgentLoop(
     private var isGlancing = false
     private var unsettledSinceMs: Long? = null
     private var lastTouchDrewItsScreen = false
+
+    private fun setTaskState(state: AgentTaskState?) {
+        _taskState.value = state
+        if (state == null) {
+            taskStateStore?.clear()
+        } else {
+            taskStateStore?.save(state)
+        }
+    }
+
+    private fun updateTaskState(transform: (AgentTaskState) -> AgentTaskState) {
+        val current = _taskState.value ?: return
+        setTaskState(transform(current).copy(updatedAtMs = clock.nowMs()))
+    }
 
     suspend fun handleUtterance(utterance: String) {
         val heard = utterance.trim()
@@ -182,6 +201,19 @@ class AgentLoop(
                 current
             } else {
                 assignmentCount++
+                loopGuard.reset()
+                val intent = IntentUnderstandingEngine.analyze(heard)
+                val initialPlan = intent.suggestedSteps.map { PlanStep(it) }
+                setTaskState(
+                    AgentTaskState(
+                        goal = intent.goal,
+                        intentKind = intent.kind,
+                        phase = if (initialPlan.isNotEmpty()) AgentLoopPhase.PLAN else AgentLoopPhase.OBSERVE,
+                        planSteps = initialPlan,
+                        updatedAtMs = nowMs,
+                    )
+                )
+                onLog("AI", "Intent=${intent.kind.name} plan=${initialPlan.size} goal='${intent.goal.take(60)}'")
                 Assignment(
                     id = assignmentCount,
                     spoken = heard,
@@ -596,6 +628,15 @@ class AgentLoop(
         if (!sentenceHasEnded(turn) && turn.metrics.earlyModelCalls >= config.maxEarlyModelCalls) {
             while (!sentenceHasEnded(turn)) nextSpeech()
         }
+        val pendingRecovery = turn.recoveryHint
+        val pendingToolOutput = turn.untrustedToolOutput
+        turn.recoveryHint = ""
+        turn.untrustedToolOutput = ""
+        updateTaskState { st ->
+            if (st.phase == AgentLoopPhase.OBSERVE || st.phase == AgentLoopPhase.PLAN || st.phase == AgentLoopPhase.REFLECT) {
+                st.copy(phase = AgentLoopPhase.DECIDE)
+            } else st
+        }
         val (request, early, spoken) = lock.withLock {
             val a = assignment
             if (a == null || !ownsLocked(turn)) throw CancellationException()
@@ -608,6 +649,9 @@ class AgentLoop(
                     history = a.history.toList(),
                     sentenceUnfinished = isEarly,
                     memoryContext = memoryProvider(),
+                    taskStateContext = _taskState.value?.toPromptContext().orEmpty(),
+                    recoveryHint = pendingRecovery,
+                    untrustedToolOutput = pendingToolOutput,
                 ),
                 isEarly,
                 a.spoken,
@@ -691,11 +735,55 @@ class AgentLoop(
                 }
 
                 when (action) {
+                    is Action.Plan -> {
+                        updateTaskState { st ->
+                            st.copy(
+                                phase = AgentLoopPhase.PLAN,
+                                planSteps = action.steps.map { PlanStep(it) },
+                            )
+                        }
+                        onLog("AI", "Plan (${action.steps.size} steps): ${action.steps.joinToString(" | ").take(120)}")
+                        record(CompletedStep(action, outcome = "plan set"), turn.assignmentId)
+                    }
+                    is Action.Verify -> {
+                        updateTaskState { st ->
+                            st.copy(
+                                phase = AgentLoopPhase.VERIFY,
+                                lastVerification = "Check requested: ${action.check}",
+                            )
+                        }
+                        record(CompletedStep(action, outcome = "verify: ${action.check}"), turn.assignmentId)
+                    }
                     is Action.Done -> {
                         if (expectsEditor) {
                             val checked = settledLook()
                             val opened = if (openingPost) PostComposer.editorVisible(checked) else checked.openedEditor(observation)
                             if (!opened) return BatchEnd.Reconsider(checked)
+                        }
+                        val currentTask = _taskState.value
+                        if (!openingPost && currentTask != null && turn.rejectedDoneCount < 1) {
+                            val historySnapshot = lock.withLock { assignment?.history?.toList().orEmpty() }
+                            val eval = TaskCompletionEvaluator.evaluateDone(action.summary, historySnapshot, currentTask)
+                            if (!eval.verified) {
+                                turn.rejectedDoneCount++
+                                turn.recoveryHint = eval.note
+                                updateTaskState { st ->
+                                    st.copy(
+                                        phase = AgentLoopPhase.REPLAN,
+                                        replans = st.replans + 1,
+                                        lastVerification = eval.note,
+                                    )
+                                }
+                                onLog("AI", "Rejected premature done -> REPLAN: ${eval.note}")
+                                return BatchEnd.LookAgain(touchedPhone)
+                            }
+                        }
+                        updateTaskState { st ->
+                            st.copy(
+                                phase = AgentLoopPhase.COMPLETE,
+                                planSteps = st.planSteps.map { it.copy(done = true) },
+                                lastVerification = "Verified complete: ${action.summary}",
+                            )
                         }
                         record(CompletedStep(action), turn.assignmentId)
                         lock.withLock { endLocked(turn.assignmentId) }
@@ -710,6 +798,82 @@ class AgentLoop(
                     is Action.Confirm -> {
                         announcedRisk = action.what
                     }
+                    is Action.ListDir, is Action.InspectFile, is Action.MakeDir,
+                    is Action.MoveFile, is Action.RenameFile, is Action.OrganizeDir,
+                    is Action.Rollback, is Action.Shell,
+                    -> {
+                        val verdict = PermissionPolicyEngine.evaluate(action, observation)
+                        if (verdict.decision == PermissionDecision.BLOCK_DANGEROUS) {
+                            val msg = "Blocked dangerous action: ${verdict.reason}"
+                            loopGuard.recordAction(action, succeeded = false, screenChanged = false)
+                            turn.recoveryHint = "Use a safe alternative or dedicated file tool. $msg"
+                            updateTaskState { st ->
+                                st.copy(
+                                    phase = AgentLoopPhase.REPLAN,
+                                    failedStrategies = (st.failedStrategies + msg).takeLast(6),
+                                    lastVerification = msg,
+                                )
+                            }
+                            record(CompletedStep(action, outcome = "failed: $msg"), turn.assignmentId)
+                            onLog("ERR", msg)
+                            return BatchEnd.LookAgain(touchedPhone)
+                        }
+                        loopGuard.checkStuck(action)?.let { loopMsg ->
+                            turn.recoveryHint = loopMsg
+                            updateTaskState { st ->
+                                st.copy(
+                                    phase = AgentLoopPhase.REPLAN,
+                                    replans = st.replans + 1,
+                                    failedStrategies = (st.failedStrategies + loopMsg).takeLast(6),
+                                )
+                            }
+                            onLog("AI", "LoopGuard triggered: $loopMsg")
+                            return BatchEnd.LookAgain(touchedPhone)
+                        }
+                        if (config.confirmationSeconds > 0) {
+                            val risk = announcedRisk ?: if (verdict.decision == PermissionDecision.CONFIRM_USER) verdict.reason else null
+                            if (risk != null) countDown(risk)
+                        }
+                        announcedRisk = null
+
+                        updateTaskState { it.copy(phase = AgentLoopPhase.EXECUTE) }
+                        emit(AgentStatuses.acting(action, heardIn(turn)))
+                        val toolRes = phone.executeTool(action)
+                            ?: ToolResult(false, "Structured tool not supported on this host.")
+                        val verification = ResultVerificationEngine.verifyStep(action, null, null, toolRes)
+                        loopGuard.recordAction(action, succeeded = toolRes.ok, screenChanged = false)
+                        turn.metrics.actions++
+                        if (turn.firstPerformedAtMs == null) turn.firstPerformedAtMs = clock.nowMs()
+                        record(
+                            CompletedStep(
+                                action = action,
+                                outcome = if (toolRes.ok) "ok: ${toolRes.summary}" else "failed: ${toolRes.summary}",
+                            ),
+                            turn.assignmentId,
+                        )
+                        if (toolRes.rawOutput.isNotBlank()) {
+                            turn.untrustedToolOutput = toolRes.rawOutput
+                        }
+                        if (!toolRes.ok) {
+                            turn.recoveryHint = loopGuard.recoveryHintFor(action, toolRes.summary)
+                        }
+                        updateTaskState { st ->
+                            val updatedSteps = if (toolRes.ok) {
+                                val nextIdx = st.planSteps.indexOfFirst { !it.done }
+                                if (nextIdx >= 0) st.planSteps.mapIndexed { i, p -> if (i == nextIdx) p.copy(done = true) else p } else st.planSteps
+                            } else st.planSteps
+                            st.copy(
+                                phase = if (verification.verified) AgentLoopPhase.VERIFY else AgentLoopPhase.REFLECT,
+                                planSteps = updatedSteps,
+                                verifiedActions = st.verifiedActions + if (verification.verified) 1 else 0,
+                                retries = if (toolRes.ok) st.retries else st.retries + 1,
+                                lastVerification = verification.note,
+                                lastToolSummary = toolRes.summary,
+                                failedStrategies = if (toolRes.ok) st.failedStrategies else (st.failedStrategies + toolRes.summary).takeLast(6),
+                            )
+                        }
+                        return BatchEnd.LookAgain(touchedPhone)
+                    }
                     else -> {
                         if (!trust.permits(action)) return BatchEnd.LookAgain(touchedPhone)
                         if (turn.metrics.actions >= config.maxActions) {
@@ -717,6 +881,7 @@ class AgentLoop(
                         }
                         observation.problemWith(action)?.let { problem ->
                             record(CompletedStep(action, outcome = "failed: $problem"), turn.assignmentId)
+                            turn.recoveryHint = loopGuard.recoveryHintFor(action, problem)
                             return BatchEnd.LookAgain(touchedPhone)
                         }
                         if (observation.repeatsEditorTap(action, turn.unconfirmedEditor)) {
@@ -725,6 +890,18 @@ class AgentLoop(
                         if (turn.missedPoint?.repeats(action) == true) {
                             throw TaskFailure.Phone("The last taps didn't change the controls. Stopped before tapping there again.")
                         }
+                        loopGuard.checkStuck(action)?.let { loopMsg ->
+                            turn.recoveryHint = loopMsg
+                            updateTaskState { st ->
+                                st.copy(
+                                    phase = AgentLoopPhase.REPLAN,
+                                    replans = st.replans + 1,
+                                    failedStrategies = (st.failedStrategies + loopMsg).takeLast(6),
+                                )
+                            }
+                            onLog("AI", "LoopGuard triggered: $loopMsg")
+                            return BatchEnd.LookAgain(touchedPhone)
+                        }
                         if (action.isTap) {
                             val conflict = observation.conflictingTap(action, heardIn(turn))
                             if (conflict != null) {
@@ -732,13 +909,15 @@ class AgentLoop(
                                 return if (touchedPhone) BatchEnd.LookAgain(true) else BatchEnd.AskAgain
                             }
                         }
+                        val policyVerdict = PermissionPolicyEngine.evaluate(action, observation)
                         if (config.confirmationSeconds > 0) {
-                            val risk = announcedRisk ?: RiskGate.risk(action, observation)
+                            val risk = announcedRisk ?: if (policyVerdict.decision == PermissionDecision.CONFIRM_USER) policyVerdict.reason else null
                             if (risk != null) {
                                 countDown(risk)
                             }
                         }
                         announcedRisk = null
+                        updateTaskState { it.copy(phase = AgentLoopPhase.EXECUTE) }
 
                         val together = mutableListOf(action)
                         var trustAfter = trust.after(action, observation)
@@ -884,13 +1063,15 @@ class AgentLoop(
         return when (action) {
             is Action.Done, is Action.Say, is Action.Confirm, is Action.Type, is Action.Enter,
             is Action.LockScreen, is Action.Dial,
+            is Action.MakeDir, is Action.MoveFile, is Action.RenameFile, is Action.OrganizeDir,
+            is Action.Rollback, is Action.Shell,
             -> true
             is Action.Wait, is Action.Swipe, is Action.Home, is Action.Back,
             is Action.Volume, is Action.Brightness, is Action.Torch, is Action.Media,
             is Action.QuickSettings, is Action.Notifications, is Action.Recents, is Action.SplitScreen,
             is Action.Screenshot, is Action.ShowNumbers, is Action.HideNumbers,
             is Action.SetAlarm, is Action.SetTimer, is Action.OpenUrl, is Action.SearchInApp,
-            is Action.SystemPanel,
+            is Action.SystemPanel, is Action.Plan, is Action.Verify, is Action.ListDir, is Action.InspectFile,
             -> false
             is Action.Open -> Transcript.endsInside(heard, action.app)
             is Action.Tap, is Action.TapPoint -> {
@@ -986,6 +1167,16 @@ class AgentLoop(
             val lastIdx = a.history.lastIndex
             if (lastIdx < 0) return
             val step = a.history[lastIdx]
+            val verification = ResultVerificationEngine.verifyStep(step.action, before, after, null)
+            val screenChanged = !before.sameControls(after) || before.appBundleID != after.appBundleID || before.keyboardVisible != after.keyboardVisible
+            loopGuard.recordAction(step.action, succeeded = !step.outcome.startsWith("failed"), screenChanged = screenChanged)
+            updateTaskState { st ->
+                st.copy(
+                    phase = if (verification.verified) AgentLoopPhase.VERIFY else AgentLoopPhase.REFLECT,
+                    verifiedActions = st.verifiedActions + if (verification.verified) 1 else 0,
+                    lastVerification = verification.note,
+                )
+            }
             if (!step.action.isTap || step.outcome != "ok") return
             val target = before.targetOf(step.action)
             if (target?.editorKind != null) {
@@ -1080,6 +1271,9 @@ class AgentLoop(
         var answer: String? = null,
         var isDone: Boolean = false,
         var lastApp: String = "",
+        var recoveryHint: String = "",
+        var untrustedToolOutput: String = "",
+        var rejectedDoneCount: Int = 0,
     )
 
     private data class Glance(

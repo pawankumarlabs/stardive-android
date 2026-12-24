@@ -27,6 +27,12 @@ class AndroidPhoneControl(
     @Volatile var turboMode: Boolean = true,
 ) : PhoneControl {
 
+    val fileTools = com.stardive.android.tools.FileSystemToolEngine()
+    val terminalTools = com.stardive.android.tools.TerminalToolEngine()
+
+    fun canRollback(): Boolean = fileTools.canRollback()
+    fun rollbackLast() = fileTools.rollbackLast()
+
     private fun requireService(): StardiveAccessibilityService =
         StardiveAccessibilityService.instance.value
             ?: throw IllegalStateException("Enable Stardive Accessibility Service in Settings first.")
@@ -199,8 +205,30 @@ class AndroidPhoneControl(
                 val ms = (action.seconds * 1000.0).toLong().coerceIn(0L, 10_000L)
                 delay(ms)
             }
-            is Action.Confirm, is Action.Say, is Action.Done -> Unit
+            is Action.Confirm, is Action.Say, is Action.Done,
+            is Action.Plan, is Action.Verify,
+            is Action.ListDir, is Action.InspectFile, is Action.MakeDir,
+            is Action.MoveFile, is Action.RenameFile, is Action.OrganizeDir,
+            is Action.Rollback, is Action.Shell,
+            -> Unit
         }
+    }
+
+    override suspend fun executeTool(action: Action): com.stardive.android.agent.ToolResult? {
+        val result = when (action) {
+            is Action.ListDir -> fileTools.listDir(action.path)
+            is Action.InspectFile -> fileTools.inspectFile(action.path)
+            is Action.MakeDir -> fileTools.makeDir(action.path)
+            is Action.MoveFile -> fileTools.moveFile(action.from, action.to)
+            is Action.RenameFile -> fileTools.renameFile(action.path, action.newName)
+            is Action.OrganizeDir -> fileTools.organizeDirectory(action.path)
+            is Action.Rollback -> fileTools.rollbackLast()
+            is Action.Shell -> terminalTools.execute(action.command)
+            else -> return null
+        }
+        DiagLog.log("ACT", "Tool ${action::class.simpleName}: ok=${result.ok} ${result.summary}")
+        cursorOverlay?.showAction(result.summary.take(28), risky = !result.ok)
+        return result
     }
 
     override suspend fun perform(taps: List<Action>, decidedFrom: Observation) {

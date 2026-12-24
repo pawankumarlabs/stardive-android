@@ -61,6 +61,6 @@ class ConversationMemoryTest {
     @Test
     fun systemPromptExplainsConversationMemory() {
         val sys = ActionPrompt.system()
-        assertTrue(sys.contains("CONVERSATION MEMORY"))
+        assertTrue(sys.contains("conversation memory", ignoreCase = true))
     }
 }

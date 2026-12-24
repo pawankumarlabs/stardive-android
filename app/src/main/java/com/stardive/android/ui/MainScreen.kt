@@ -109,6 +109,8 @@ fun MainScreen(
     val mirrorFrames by controller.mirrorFrameCount.collectAsState()
     val diagLogs by controller.diagLogs.collectAsState()
     val memoryEntries by controller.memoryEntries.collectAsState()
+    val activeTask by controller.activeTaskState.collectAsState()
+    val canRollback by controller.canRollback.collectAsState()
 
     val hasOverlay = remember(a11yConnected, isRunning) { Settings.canDrawOverlays(context) }
     val errorCount = remember(diagLogs) { diagLogs.count { DiagLog.isErrorLine(it) } }
@@ -280,6 +282,89 @@ fun MainScreen(
                         needsKey = !hasKey,
                         onClick = onOpenSettings,
                     )
+                }
+
+                activeTask?.let { task ->
+                    if (task.planSteps.isNotEmpty() || task.lastVerification.isNotBlank() || canRollback) {
+                        val phaseColor = when (task.phase) {
+                            com.stardive.android.agent.AgentLoopPhase.COMPLETE -> StardiveGreen
+                            com.stardive.android.agent.AgentLoopPhase.REPLAN,
+                            com.stardive.android.agent.AgentLoopPhase.REFLECT -> StardiveOrange
+                            com.stardive.android.agent.AgentLoopPhase.BLOCKED -> StardiveRed
+                            else -> StardiveCyan
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = StardiveCard,
+                            border = BorderStroke(1.dp, phaseColor.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "AUTONOMOUS PLAN",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.7.sp),
+                                        color = StardiveTextSecondary,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (canRollback) {
+                                            Text(
+                                                text = "UNDO",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = StardiveOrange,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(StardiveOrange.copy(alpha = 0.16f))
+                                                    .clickable { controller.rollbackLastAction() }
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = task.phase.name,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = phaseColor,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(phaseColor.copy(alpha = 0.16f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = task.goal,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = StardiveTextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                task.planSteps.take(4).forEach { step ->
+                                    Text(
+                                        text = (if (step.done) "✓ " else "○ ") + step.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (step.done) StardiveGreen else StardiveTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (task.lastVerification.isNotBlank()) {
+                                    Text(
+                                        text = task.lastVerification,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StardiveCyan.copy(alpha = 0.85f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 ModelPickersCard(

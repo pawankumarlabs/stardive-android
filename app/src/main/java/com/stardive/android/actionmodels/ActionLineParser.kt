@@ -36,6 +36,8 @@ class ActionLineParser {
             "tap", "type", "enter", "swipe", "home", "back", "open",
             "volume", "vol", "brightness", "torch", "flashlight", "media",
             "quick_settings", "notifications", "recents", "screenshot", "lock_screen", "panel",
+            "plan", "verify", "list_dir", "inspect_file", "mkdir", "move_file",
+            "rename_file", "organize_dir", "rollback", "shell",
             "wait", "confirm", "say", "done",
         )
 
@@ -74,7 +76,11 @@ class ActionLineParser {
         }
 
         private fun carriesText(action: Action): Boolean = when (action) {
-            is Action.Type, is Action.Say, is Action.Open, is Action.Confirm, is Action.Done -> true
+            is Action.Type, is Action.Say, is Action.Open, is Action.Confirm, is Action.Done,
+            is Action.Plan, is Action.Verify, is Action.ListDir, is Action.InspectFile,
+            is Action.MakeDir, is Action.MoveFile, is Action.RenameFile, is Action.OrganizeDir,
+            is Action.Shell,
+            -> true
             else -> false
         }
 

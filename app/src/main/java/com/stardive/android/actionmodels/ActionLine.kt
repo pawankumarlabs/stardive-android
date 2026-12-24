@@ -58,6 +58,19 @@ object ActionLine {
             "url" -> parseTextArgument(argument)?.takeIf { it.isNotEmpty() }?.let { Action.OpenUrl(it) }
             "timer" -> parseToken(argument)?.toIntOrNull()?.takeIf { it > 0 }?.let { Action.SetTimer(it) }
             "panel" -> parseToken(argument)?.let { Action.SystemPanel(it) }
+            "plan" -> parseTextArgument(argument)?.takeIf { it.isNotEmpty() }?.let { raw ->
+                val steps = raw.split('|', ';').map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+                if (steps.isNotEmpty()) Action.Plan(steps) else null
+            }
+            "verify" -> parseTextArgument(argument)?.takeIf { it.isNotEmpty() }?.let { Action.Verify(it) }
+            "list_dir", "listdir", "ls" -> parseTextArgument(argument)?.let { Action.ListDir(it.ifEmpty { "downloads" }) }
+            "inspect_file", "inspect" -> parseTextArgument(argument)?.takeIf { it.isNotEmpty() }?.let { Action.InspectFile(it) }
+            "mkdir", "make_dir" -> parseTextArgument(argument)?.takeIf { it.isNotEmpty() }?.let { Action.MakeDir(it) }
+            "move_file", "mv" -> parseTwoArgs(argument)?.let { Action.MoveFile(it.first, it.second) }
+            "rename_file", "rename" -> parseTwoArgs(argument)?.let { Action.RenameFile(it.first, it.second) }
+            "organize_dir", "organize" -> parseTextArgument(argument)?.let { Action.OrganizeDir(it.ifEmpty { "downloads" }) }
+            "rollback", "undo" -> if (isNote(argument)) Action.Rollback else null
+            "shell", "sh" -> parseTextArgument(argument)?.takeIf { it.isNotEmpty() }?.let { Action.Shell(it) }
             "wait" -> parseWait(argument)
             "confirm" -> parseTextArgument(argument)?.let { Action.Confirm(it) }
             "say" -> parseTextArgument(argument)?.takeIf { it.isNotEmpty() }?.let { Action.Say(it) }
@@ -93,10 +106,56 @@ object ActionLine {
         is Action.OpenUrl -> "url ${quote(action.url)}"
         is Action.SearchInApp -> "search ${quote(action.app)} ${quote(action.query)}"
         is Action.SystemPanel -> "panel ${action.panel}"
+        is Action.Plan -> "plan ${quote(action.steps.joinToString(" | "))}"
+        is Action.Verify -> "verify ${quote(action.check)}"
+        is Action.ListDir -> "list_dir ${quote(action.path)}"
+        is Action.InspectFile -> "inspect_file ${quote(action.path)}"
+        is Action.MakeDir -> "mkdir ${quote(action.path)}"
+        is Action.MoveFile -> "move_file ${quote(action.from)} ${quote(action.to)}"
+        is Action.RenameFile -> "rename_file ${quote(action.path)} ${quote(action.newName)}"
+        is Action.OrganizeDir -> "organize_dir ${quote(action.path)}"
+        is Action.Rollback -> "rollback"
+        is Action.Shell -> "shell ${quote(action.command)}"
         is Action.Wait -> "wait ${formatNumber(action.seconds)}"
         is Action.Confirm -> "confirm ${quote(action.what)}"
         is Action.Say -> "say ${quote(action.text)}"
         is Action.Done -> if (action.summary.isEmpty()) "done" else "done ${quote(action.summary)}"
+    }
+
+    private fun parseTwoArgs(argument: String): Pair<String, String>? {
+        val trimmed = argument.trim()
+        if (trimmed.isEmpty()) return null
+        val first: String
+        val rest: String
+        if (isQuote(trimmed[0])) {
+            val opener = trimmed[0]
+            val closers = if (opener in doubleQuotes) doubleQuotes else singleQuotes
+            var closeIdx = -1
+            var escaped = false
+            for (i in 1 until trimmed.length) {
+                val ch = trimmed[i]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (ch == '\\') escaped = true
+                else if (ch in closers) {
+                    closeIdx = i
+                    break
+                }
+            }
+            if (closeIdx <= 1) return null
+            first = unescape(trimmed.substring(1, closeIdx))
+            rest = trimmed.substring(closeIdx + 1).trim()
+        } else {
+            val spaceIdx = trimmed.indexOfFirst { it.isWhitespace() }
+            if (spaceIdx <= 0) return null
+            first = trimmed.substring(0, spaceIdx)
+            rest = trimmed.substring(spaceIdx + 1).trim()
+        }
+        val second = parseTextArgument(rest)?.trim().orEmpty()
+        if (first.isEmpty() || second.isEmpty()) return null
+        return Pair(first, second)
     }
 
     private fun parseToken(argument: String): String? {

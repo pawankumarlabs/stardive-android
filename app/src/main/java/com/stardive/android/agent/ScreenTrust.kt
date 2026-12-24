@@ -9,7 +9,7 @@ enum class ScreenTrust {
     UNKNOWN;
 
     fun permits(action: Action): Boolean = when {
-        this == AS_OBSERVED -> true
+        this == AS_OBSERVED || action.isStructuredTool -> true
         this == FOCUS_ONLY && (action is Action.Type || action is Action.Enter) -> true
         else -> false
     }
@@ -20,6 +20,9 @@ enum class ScreenTrust {
             is Action.Volume, is Action.Brightness, is Action.Torch, is Action.Media,
             is Action.Screenshot, is Action.ShowNumbers, is Action.HideNumbers,
             is Action.SetAlarm, is Action.SetTimer,
+            is Action.Plan, is Action.Verify, is Action.ListDir, is Action.InspectFile,
+            is Action.MakeDir, is Action.MoveFile, is Action.RenameFile, is Action.OrganizeDir,
+            is Action.Rollback, is Action.Shell,
             -> this
             is Action.Type -> FOCUS_ONLY
             is Action.Enter, is Action.Swipe, is Action.Home, is Action.Back, is Action.Open,

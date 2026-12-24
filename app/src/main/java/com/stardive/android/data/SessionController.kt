@@ -86,6 +86,35 @@ class SessionController private constructor(private val context: Context) {
     val memoryEnabled: StateFlow<Boolean> = memory.enabled
     val memoryEntries: StateFlow<List<MemoryEntry>> = memory.entries
 
+    private val taskStateStore = object : com.stardive.android.agent.TaskStateStore {
+        private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        override fun save(state: com.stardive.android.agent.AgentTaskState) {
+            runCatching {
+                prefs.edit().putString("activeTaskState", json.encodeToString(com.stardive.android.agent.AgentTaskState.serializer(), state)).apply()
+            }
+        }
+        override fun load(): com.stardive.android.agent.AgentTaskState? {
+            val raw = prefs.getString("activeTaskState", null) ?: return null
+            return runCatching { json.decodeFromString(com.stardive.android.agent.AgentTaskState.serializer(), raw) }.getOrNull()
+        }
+        override fun clear() {
+            prefs.edit().remove("activeTaskState").apply()
+        }
+    }
+
+    private val _activeTaskState = MutableStateFlow(taskStateStore.load())
+    val activeTaskState: StateFlow<com.stardive.android.agent.AgentTaskState?> = _activeTaskState.asStateFlow()
+
+    private val _canRollback = MutableStateFlow(false)
+    val canRollback: StateFlow<Boolean> = _canRollback.asStateFlow()
+
+    fun rollbackLastAction() {
+        val result = phoneControl.rollbackLast()
+        _canRollback.value = phoneControl.canRollback()
+        speaker.speak(result.summary)
+        com.stardive.android.accessibility.DiagLog.log("ACT", "Undo/Rollback: ${result.summary}")
+    }
+
     private val _credits = MutableStateFlow<CreditsSnapshot?>(null)
     val credits: StateFlow<CreditsSnapshot?> = _credits.asStateFlow()
 
@@ -153,6 +182,7 @@ class SessionController private constructor(private val context: Context) {
     private var speechJob: Job? = null
     private var latencyJob: Job? = null
     private var mirrorJob: Job? = null
+    private var taskStateJob: Job? = null
     private var mirrorReadyDeferred: CompletableDeferred<Unit>? = null
 
     fun setActionChoice(choice: ActionChoice) {
@@ -392,7 +422,14 @@ class SessionController private constructor(private val context: Context) {
                 onLog = { tag, message ->
                     com.stardive.android.accessibility.DiagLog.log(tag, message)
                 },
+                taskStateStore = taskStateStore,
             )
+            taskStateJob = scope.launch {
+                loop.taskState.collect { st ->
+                    _activeTaskState.value = st
+                    _canRollback.value = phoneControl.canRollback()
+                }
+            }
             com.stardive.android.accessibility.DiagLog.log(
                 "SYS",
                 "Session starting · backend=${if (useGemini) "Gemini-Direct" else "OpenRouter"} · model=${primary.name} · voice=${_voiceChoice.value.title} · turbo=$turbo · mirror=$hasMirrorGrant",
@@ -534,6 +571,8 @@ class SessionController private constructor(private val context: Context) {
             mirrorJob = null
             latencyJob?.cancel()
             latencyJob = null
+            taskStateJob?.cancel()
+            taskStateJob = null
             runCatching { agentLoop?.stop() }
             agentLoop?.close()
             agentLoop = null

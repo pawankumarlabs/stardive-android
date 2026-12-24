@@ -117,6 +117,16 @@ sealed class Action {
     data class OpenUrl(val url: String) : Action()
     data class SearchInApp(val app: String, val query: String) : Action()
     data class SystemPanel(val panel: String) : Action()
+    data class Plan(val steps: List<String>) : Action()
+    data class Verify(val check: String) : Action()
+    data class ListDir(val path: String) : Action()
+    data class InspectFile(val path: String) : Action()
+    data class MakeDir(val path: String) : Action()
+    data class MoveFile(val from: String, val to: String) : Action()
+    data class RenameFile(val path: String, val newName: String) : Action()
+    data class OrganizeDir(val path: String) : Action()
+    data object Rollback : Action()
+    data class Shell(val command: String) : Action()
     data class Wait(val seconds: Double) : Action()
     data class Confirm(val what: String) : Action()
     data class Say(val text: String) : Action()
@@ -124,7 +134,10 @@ sealed class Action {
 
     val touchesPhone: Boolean
         get() = when (this) {
-            is Confirm, is Say, is Done -> false
+            is Confirm, is Say, is Done, is Plan, is Verify,
+            is ListDir, is InspectFile, is MakeDir, is MoveFile,
+            is RenameFile, is OrganizeDir, is Rollback, is Shell,
+            -> false
             else -> true
         }
 
@@ -142,6 +155,9 @@ interface PhoneControl {
             perform(tap, decidedFrom)
         }
     }
+
+    /** Optional structured tool executor (file/dir ops, rollback, safe shell). Returns null if unsupported. */
+    suspend fun executeTool(action: Action): com.stardive.android.agent.ToolResult? = null
 }
 
 data class CompletedStep(
@@ -156,6 +172,9 @@ data class ModelRequest(
     val history: List<CompletedStep> = emptyList(),
     val sentenceUnfinished: Boolean = false,
     val memoryContext: String = "",
+    val taskStateContext: String = "",
+    val recoveryHint: String = "",
+    val untrustedToolOutput: String = "",
 )
 
 data class ModelTiming(
