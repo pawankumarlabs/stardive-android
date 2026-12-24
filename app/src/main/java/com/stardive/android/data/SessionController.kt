@@ -52,6 +52,7 @@ class SessionController private constructor(private val context: Context) {
     val screenMirror = ScreenMirrorManager(appContext)
     val cursorOverlay = com.stardive.android.overlay.AgentCursorOverlay(appContext)
     val numberBadges = com.stardive.android.overlay.NumberBadgesOverlay(appContext)
+    val speaker = com.stardive.android.speech.VoiceSpeaker(appContext)
     private val phoneControl = AndroidPhoneControl(
         appContext,
         screenMirror = screenMirror,
@@ -77,8 +78,19 @@ class SessionController private constructor(private val context: Context) {
     private val _cursorEnabled = MutableStateFlow(prefs.getBoolean("cursorEnabled", true))
     val cursorEnabled: StateFlow<Boolean> = _cursorEnabled.asStateFlow()
 
+    private val _voiceReplyEnabled = MutableStateFlow(prefs.getBoolean("voiceReplyEnabled", true)).also {
+        speaker.enabled = it.value
+    }
+    val voiceReplyEnabled: StateFlow<Boolean> = _voiceReplyEnabled.asStateFlow()
+
     val memoryEnabled: StateFlow<Boolean> = memory.enabled
     val memoryEntries: StateFlow<List<MemoryEntry>> = memory.entries
+
+    private val _credits = MutableStateFlow<CreditsSnapshot?>(null)
+    val credits: StateFlow<CreditsSnapshot?> = _credits.asStateFlow()
+
+    private val _creditsLoading = MutableStateFlow(false)
+    val creditsLoading: StateFlow<Boolean> = _creditsLoading.asStateFlow()
 
     private val _lastLatencyBadge = MutableStateFlow("")
     val lastLatencyBadge: StateFlow<String> = _lastLatencyBadge.asStateFlow()
@@ -178,6 +190,13 @@ class SessionController private constructor(private val context: Context) {
         prefs.edit().putBoolean("cursorEnabled", enabled).apply()
     }
 
+    fun setVoiceReplyEnabled(enabled: Boolean) {
+        _voiceReplyEnabled.value = enabled
+        speaker.enabled = enabled
+        prefs.edit().putBoolean("voiceReplyEnabled", enabled).apply()
+        com.stardive.android.accessibility.DiagLog.log("SYS", "Voice Reply (Speaker) ${if (enabled) "ON" else "OFF"}")
+    }
+
     fun setMemoryEnabled(enabled: Boolean) {
         memory.setEnabled(enabled)
         if (!enabled) {
@@ -204,6 +223,29 @@ class SessionController private constructor(private val context: Context) {
 
     fun clearTaps() {
         TapLog.clear()
+    }
+
+    fun refreshCredits() {
+        if (_creditsLoading.value) return
+        val key = SecretStore.get(appContext, SecretStore.Name.OPENROUTER)
+        if (key.isNullOrBlank()) {
+            _credits.value = CreditsSnapshot(error = "Add OpenRouter API key first")
+            return
+        }
+        scope.launch {
+            _creditsLoading.value = true
+            val snap = OpenRouterCredits.fetch(key)
+            _credits.value = snap
+            _creditsLoading.value = false
+            if (snap.error == null) {
+                com.stardive.android.accessibility.DiagLog.log(
+                    "NET",
+                    "Credits refreshed: remaining=${OpenRouterCredits.formatUsd(snap.remainingUsd)} used=${OpenRouterCredits.formatUsd(snap.usedUsd)}",
+                )
+            } else {
+                com.stardive.android.accessibility.DiagLog.log("ERR", "Credits check failed: ${snap.error}")
+            }
+        }
     }
 
     fun buildDiagnosticsReport(): String {
@@ -339,11 +381,38 @@ class SessionController private constructor(private val context: Context) {
                     val live = screenMirror.isMirroring.value
                     overlay.update(status, mirroring = live)
                     StardiveSessionService.update(appContext, status, mirroring = live)
-                    if (status.phase == AgentPhase.CONFIRMING) {
-                        val sec = status.countdown?.let { " ($it)" }.orEmpty()
-                        cursorOverlay.showAction("Confirm$sec: ${status.detail}", risky = true)
-                    } else if (status.phase == AgentPhase.THINKING) {
-                        cursorOverlay.showAction("Thinking…")
+                    when (status.phase) {
+                        AgentPhase.CONFIRMING -> {
+                            val sec = status.countdown?.let { " ($it)" }.orEmpty()
+                            cursorOverlay.showAction("Confirm$sec: ${status.detail}", risky = true)
+                            if (status.countdown == 3 || status.countdown == null) {
+                                speaker.speak("Confirm ${status.detail}")
+                            }
+                        }
+                        AgentPhase.THINKING -> {
+                            cursorOverlay.showAction("Thinking…")
+                        }
+                        AgentPhase.ACTING -> {
+                            val text = status.label.trim()
+                            if (text.startsWith("Saying", ignoreCase = true) && status.detail.isNotBlank()) {
+                                speaker.speak(status.detail)
+                            } else if (text.startsWith("Opening", ignoreCase = true) ||
+                                text.startsWith("Searching", ignoreCase = true)
+                            ) {
+                                speaker.speak("Haan, $text", interrupt = false)
+                            }
+                        }
+                        AgentPhase.DONE -> {
+                            val spoken = status.detail.ifBlank { status.label }.trim()
+                            if (spoken.isNotEmpty() && !spoken.equals("Listening", ignoreCase = true)) {
+                                speaker.speak(spoken)
+                            }
+                        }
+                        AgentPhase.ERROR -> {
+                            val errMsg = status.detail.ifBlank { status.label }.take(120)
+                            speaker.speak("Error: $errMsg")
+                        }
+                        AgentPhase.LISTENING -> Unit
                     }
                 }
             }
@@ -443,6 +512,7 @@ class SessionController private constructor(private val context: Context) {
 
             numberBadges.hide()
             cursorOverlay.hide()
+            speaker.stop()
             overlay.hide()
             StardiveSessionService.stop(appContext)
             _isRunning.value = false

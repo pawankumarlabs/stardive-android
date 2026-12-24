@@ -37,10 +37,13 @@ data class CatalogModel(
     val efforts: List<String> = emptyList(),
     val defaultEffort: String? = null,
 ) {
+    val isFree: Boolean
+        get() = id.endsWith(":free", ignoreCase = true) || (inputPrice == "$0" && outputPrice == "$0")
+
     fun matches(query: String): Boolean {
         val terms = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (terms.isEmpty()) return true
-        val haystack = "$provider $name $id".lowercase()
+        val haystack = "$provider $name $id ${if (isFree) "free" else "paid"}".lowercase()
         return terms.all { haystack.contains(it.lowercase()) }
     }
 

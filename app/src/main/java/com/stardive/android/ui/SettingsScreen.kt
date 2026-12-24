@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
@@ -32,8 +34,10 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,8 +65,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.stardive.android.BuildConfig
+import com.stardive.android.data.ActionChoice
 import com.stardive.android.data.KeyProvider
+import com.stardive.android.data.OpenRouterCredits
 import com.stardive.android.data.SessionController
 import com.stardive.android.ui.theme.StardiveBackground
 import com.stardive.android.ui.theme.StardiveBlue
@@ -86,12 +94,29 @@ fun SettingsScreen(
     val memoryEnabled by controller.memoryEnabled.collectAsState()
     val memoryEntries by controller.memoryEntries.collectAsState()
     val a11yConnected by controller.accessibilityConnected.collectAsState()
+    val credits by controller.credits.collectAsState()
+    val creditsLoading by controller.creditsLoading.collectAsState()
+    val actionChoice by controller.actionChoice.collectAsState()
+    val catalogModels by controller.actionCatalog.models.collectAsState()
     val hasOverlay = remember(a11yConnected) { Settings.canDrawOverlays(context) }
     val ignoringBattery = remember(a11yConnected) {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         pm.isIgnoringBatteryOptimizations(context.packageName)
     }
     var showCountdownWarning by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (controller.hasOpenRouterKey()) {
+            controller.refreshCredits()
+        }
+    }
+
+    val activeModelObj = remember(actionChoice, catalogModels) {
+        catalogModels.firstOrNull { it.id == actionChoice.primaryId }
+            ?: controller.actionCatalog.model(actionChoice.primaryId)
+    }
+    val freeCount = remember(catalogModels) { catalogModels.count { it.isFree } }
+    val paidCount = remember(catalogModels) { catalogModels.count { !it.isFree } }
 
     Scaffold(
         containerColor = StardiveBackground,
@@ -124,6 +149,130 @@ fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
+            // Live OpenRouter Credits & Active Model summary card
+            val balanceColor = when {
+                credits == null || credits?.error != null -> StardiveTextSecondary
+                credits?.isEmpty == true -> StardiveRed
+                credits?.isLow == true -> Color(0xFFF59E0B)
+                else -> StardiveGreen
+            }
+            SectionBlock(
+                title = "Credits & Active Model",
+                footer = if (freeCount > 0 || paidCount > 0) {
+                    "Catalog: $freeCount Free (\$0) models · $paidCount Paid models. Tap Active Model to switch."
+                } else {
+                    "Tap Refresh to check your live OpenRouter balance. Free (\$0) models are separated inside the Actions picker."
+                },
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = StardiveCard,
+                    border = BorderStroke(1.dp, balanceColor.copy(alpha = 0.25f)),
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(balanceColor.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = balanceColor, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Remaining Credits",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StardiveTextSecondary,
+                                )
+                                val snap = credits
+                                Text(
+                                    text = when {
+                                        creditsLoading -> "Checking balance…"
+                                        snap == null -> "Tap refresh"
+                                        snap.error != null -> snap.error
+                                        else -> OpenRouterCredits.formatUsd(snap.remainingUsd)
+                                    },
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (snap?.error != null) StardiveRed else balanceColor,
+                                )
+                                if (snap != null && snap.error == null && snap.usedUsd != null) {
+                                    Text(
+                                        text = "Used: ${OpenRouterCredits.formatUsd(snap.usedUsd)}" +
+                                            when (snap.isFreeTier) {
+                                                true -> " · Free Tier"
+                                                false -> " · Paid Account"
+                                                null -> ""
+                                            },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StardiveTextSecondary,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { controller.refreshCredits() },
+                                enabled = !creditsLoading,
+                            ) {
+                                if (creditsLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StardiveBlue)
+                                } else {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh credits", tint = StardiveBlue)
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(horizontal = 16.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = controller.canConfigure, onClick = onOpenActionPicker)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Active Model",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StardiveTextSecondary,
+                                )
+                                Text(
+                                    text = if (actionChoice == ActionChoice.Automatic) {
+                                        "Automatic · ${activeModelObj.name}"
+                                    } else {
+                                        activeModelObj.name
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                )
+                            }
+                            val badgeColor = if (activeModelObj.isFree) StardiveGreen else StardiveBlue
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(badgeColor.copy(alpha = 0.16f))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = if (activeModelObj.isFree) "FREE" else "PAID",
+                                    color = badgeColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = StardiveTextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
             // Permissions section (Android-native!)
             SectionBlock(
                 title = "Android Setup",
@@ -294,6 +443,31 @@ fun SettingsScreen(
                             Switch(
                                 checked = cursorEnabled,
                                 onCheckedChange = { controller.setCursorEnabled(it) },
+                            )
+                        }
+                        val voiceReplyEnabled by controller.voiceReplyEnabled.collectAsState()
+                        HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(horizontal = 16.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Voice Reply (Speaker)",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = "Bol kar jawab & status batayega (off = silent)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StardiveTextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = voiceReplyEnabled,
+                                onCheckedChange = { controller.setVoiceReplyEnabled(it) },
                             )
                         }
                     }

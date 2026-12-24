@@ -164,6 +164,14 @@ class AgentCursorOverlay(private val context: Context) {
         private var endX = 0f
         private var endY = 0f
         private var isSwipeMove = false
+        private var pendingRipple = false
+        private var pendingSwipeAfterGlide = false
+        private var swipeEndX = 0f
+        private var swipeEndY = 0f
+
+        // Spring-smoothed floating action pill position
+        private var tagX = cursorX + dp(20f)
+        private var tagY = cursorY + dp(15f)
 
         // Click ripple burst
         private var rippleActive = false
@@ -257,17 +265,68 @@ class AgentCursorOverlay(private val context: Context) {
 
         fun triggerTap(tx: Float, ty: Float, label: String, risky: Boolean) {
             isThinking = false
+            pendingSwipeAfterGlide = false
             accentColor = if (risky) COLOR_ORANGE else COLOR_CYAN
             tagText = label.take(26)
             targetAlpha = 1f
             if (globalAlpha < 0.08f) {
                 globalAlpha = 0.25f
-                // Start slightly offset so the cursor visibly sweeps onto the first button
-                cursorX = (tx - dp(65f)).coerceIn(dp(20f), width.coerceAtLeast(100) - dp(20f))
-                cursorY = (ty + dp(55f)).coerceIn(dp(20f), height.coerceAtLeast(100) - dp(20f))
+                cursorX = (tx - dp(80f)).coerceIn(dp(20f), width.coerceAtLeast(100) - dp(20f))
+                cursorY = (ty + dp(70f)).coerceIn(dp(20f), height.coerceAtLeast(100) - dp(20f))
+                tagX = cursorX + dp(20f)
+                tagY = cursorY + dp(15f)
             }
             idleTimerSec = 0f
 
+            startGlideTo(tx, ty, swipe = false)
+            val dist = hypot((tx - startX).toDouble(), (ty - startY).toDouble()).toFloat()
+            rippleX = tx
+            rippleY = ty
+            if (dist < dp(18f)) {
+                rippleT = 0f
+                rippleActive = true
+                lockRingAlpha = 1f
+                pendingRipple = false
+            } else {
+                pendingRipple = true
+                rippleActive = false
+                lockRingAlpha = 0f
+            }
+
+            ensureLoop()
+        }
+
+        fun triggerSwipe(sx: Float, sy: Float, ex: Float, ey: Float, label: String) {
+            isThinking = false
+            pendingRipple = false
+            accentColor = COLOR_BLUE
+            tagText = label.take(26)
+            targetAlpha = 1f
+            if (globalAlpha < 0.1f) {
+                globalAlpha = 0.35f
+                cursorX = (sx - dp(50f)).coerceIn(dp(20f), width.coerceAtLeast(100) - dp(20f))
+                cursorY = (sy + dp(40f)).coerceIn(dp(20f), height.coerceAtLeast(100) - dp(20f))
+                tagX = cursorX + dp(20f)
+                tagY = cursorY + dp(15f)
+            }
+            idleTimerSec = 0f
+            rippleActive = false
+
+            val distToStart = hypot((sx - cursorX).toDouble(), (sy - cursorY).toDouble()).toFloat()
+            if (distToStart > dp(28f)) {
+                // Smoothly glide to swipe start point first instead of teleporting
+                pendingSwipeAfterGlide = true
+                swipeEndX = ex
+                swipeEndY = ey
+                startGlideTo(sx, sy, swipe = false, durationCap = 0.24f)
+            } else {
+                pendingSwipeAfterGlide = false
+                startGlideTo(ex, ey, swipe = true)
+            }
+            ensureLoop()
+        }
+
+        private fun startGlideTo(tx: Float, ty: Float, swipe: Boolean, durationCap: Float = 0.48f) {
             startX = cursorX
             startY = cursorY
             endX = tx
@@ -276,53 +335,27 @@ class AgentCursorOverlay(private val context: Context) {
             val dy = ty - startY
             val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
 
-            // Natural curved arc perpendicular to travel direction
-            val arcSign = if (dx >= 0f) -1f else 1f
-            val arcMagnitude = (dist * 0.16f).coerceIn(dp(12f), dp(78f))
-            val nx = if (dist > 1f) -dy / dist else 0f
-            val ny = if (dist > 1f) dx / dist else -1f
-            ctrlX = (startX + tx) * 0.5f + nx * arcMagnitude * arcSign
-            ctrlY = (startY + ty) * 0.5f + ny * arcMagnitude * arcSign
-
+            if (swipe) {
+                // Gentle human thumb arc for swipes
+                val arc = (dist * 0.05f).coerceIn(dp(4f), dp(22f))
+                val nx = if (dist > 1f) -dy / dist else 0f
+                val ny = if (dist > 1f) dx / dist else -1f
+                ctrlX = (startX + tx) * 0.5f + nx * arc
+                ctrlY = (startY + ty) * 0.5f + ny * arc
+                moveDuration = (0.34f + dist / 3200f).coerceIn(0.32f, 0.52f)
+            } else {
+                // Natural human wrist arc for pointer glides
+                val arcSign = if (dx >= 0f) -1f else 1f
+                val arcMagnitude = (dist * 0.14f).coerceIn(dp(10f), dp(64f))
+                val nx = if (dist > 1f) -dy / dist else 0f
+                val ny = if (dist > 1f) dx / dist else -1f
+                ctrlX = (startX + tx) * 0.5f + nx * arcMagnitude * arcSign
+                ctrlY = (startY + ty) * 0.5f + ny * arcMagnitude * arcSign
+                moveDuration = (0.26f + dist / 2400f).coerceIn(0.24f, durationCap)
+            }
             moveElapsed = 0f
-            moveDuration = (0.20f + (dist / 2800f)).coerceIn(0.20f, 0.36f)
             moving = true
-            isSwipeMove = false
-
-            // Immediate target-lock ring so user sees exact click point at 0ms latency
-            rippleX = tx
-            rippleY = ty
-            rippleT = 0f
-            rippleActive = true
-            lockRingAlpha = 1f
-
-            ensureLoop()
-        }
-
-        fun triggerSwipe(sx: Float, sy: Float, ex: Float, ey: Float, label: String) {
-            isThinking = false
-            accentColor = COLOR_BLUE
-            tagText = label.take(26)
-            targetAlpha = 1f
-            if (globalAlpha < 0.1f) globalAlpha = 0.45f
-            idleTimerSec = 0f
-
-            startX = sx
-            startY = sy
-            ctrlX = (sx + ex) * 0.5f
-            ctrlY = (sy + ey) * 0.5f
-            endX = ex
-            endY = ey
-            cursorX = sx
-            cursorY = sy
-            moveElapsed = 0f
-            moveDuration = 0.30f
-            moving = true
-            isSwipeMove = true
-            rippleActive = false
-
-            pushTrailPoint(sx, sy, 1f)
-            ensureLoop()
+            isSwipeMove = swipe
         }
 
         fun showStatus(label: String, risky: Boolean) {
@@ -388,11 +421,11 @@ class AgentCursorOverlay(private val context: Context) {
                 }
             }
 
-            // Bezier glide + velocity tilt
+            // Minimum-jerk Bezier glide + velocity tilt
             if (moving) {
                 moveElapsed += dt
                 val rawT = (moveElapsed / moveDuration).coerceIn(0f, 1f)
-                val eased = easeOutCubic(rawT)
+                val eased = smootherStep(rawT)
                 val inv = 1f - eased
                 val nextX = inv * inv * startX + 2f * inv * eased * ctrlX + eased * eased * endX
                 val nextY = inv * inv * startY + 2f * inv * eased * ctrlY + eased * eased * endY
@@ -400,30 +433,48 @@ class AgentCursorOverlay(private val context: Context) {
                 val vx = nextX - cursorX
                 val vy = nextY - cursorY
                 val speed = sqrt(vx * vx + vy * vy)
-                if (speed > 0.5f) {
-                    pushTrailPoint(nextX, nextY, if (isSwipeMove) 1.0f else 0.85f)
-                    val desiredTilt = (vx / dp(26f)).coerceIn(-1f, 1f) * 14f
-                    tiltDeg += (desiredTilt - tiltDeg) * (1f - kotlin.math.exp(-16f * dt))
+                if (speed > 0.35f) {
+                    pushTrailPoint(nextX, nextY, if (isSwipeMove) 1.0f else 0.72f)
+                    val desiredTilt = (vx / dp(28f)).coerceIn(-1f, 1f) * 11f
+                    tiltDeg += (desiredTilt - tiltDeg) * (1f - kotlin.math.exp(-14f * dt))
                 }
                 cursorX = nextX
                 cursorY = nextY
 
-                // Swipe scale holds slightly pressed
                 if (isSwipeMove) {
-                    scale += (0.86f - scale) * (1f - kotlin.math.exp(-18f * dt))
+                    scale += (0.86f - scale) * (1f - kotlin.math.exp(-16f * dt))
+                }
+
+                // Trigger click ripple naturally right as the pointer lands
+                if (pendingRipple && rawT >= 0.86f) {
+                    pendingRipple = false
+                    rippleT = 0f
+                    rippleActive = true
+                    lockRingAlpha = 1f
                 }
 
                 if (rawT >= 1f) {
-                    moving = false
-                    isSwipeMove = false
-                    if (!rippleActive) {
-                        // Soft arrival bounce
-                        scale = 1.0f
+                    if (pendingSwipeAfterGlide) {
+                        pendingSwipeAfterGlide = false
+                        startGlideTo(swipeEndX, swipeEndY, swipe = true)
+                    } else {
+                        moving = false
+                        isSwipeMove = false
+                        if (!rippleActive) {
+                            scale = 1.0f
+                        }
                     }
                 }
             } else {
-                tiltDeg += (0f - tiltDeg) * (1f - kotlin.math.exp(-12f * dt))
+                tiltDeg += (0f - tiltDeg) * (1f - kotlin.math.exp(-10f * dt))
             }
+
+            // Smooth spring-lagged pill tag follow
+            val tagFollow = 1f - kotlin.math.exp(-14f * dt)
+            val targetTagX = cursorX + dp(20f)
+            val targetTagY = cursorY + dp(15f)
+            tagX += (targetTagX - tagX) * tagFollow
+            tagY += (targetTagY - tagY) * tagFollow
 
             // Click ripple & tactile press rebound
             if (rippleActive) {
@@ -532,13 +583,13 @@ class AgentCursorOverlay(private val context: Context) {
                 val padH = dp(9.5f)
                 val pillW = textW + padH * 2f
                 val pillH = dp(24f)
-                val preferredLeft = cursorX + dp(20f)
+                val preferredLeft = tagX
                 val left = if (preferredLeft + pillW > width - dp(10f)) {
                     (cursorX - pillW - dp(10f)).coerceAtLeast(dp(8f))
                 } else {
                     preferredLeft
                 }
-                val top = (cursorY + bobY + dp(15f))
+                val top = (tagY + bobY)
                     .coerceIn(dp(24f), (height - pillH - dp(24f)).coerceAtLeast(dp(24f)))
                 tagRect.set(left, top, left + pillW, top + pillH)
 
@@ -577,11 +628,6 @@ class AgentCursorOverlay(private val context: Context) {
             canvas.restore()
         }
 
-        private fun easeOutCubic(t: Float): Float {
-            val f = 1f - t
-            return 1f - f * f * f
-        }
-
         private fun withAlpha(color: Int, alpha: Int): Int =
             Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
     }
@@ -590,5 +636,11 @@ class AgentCursorOverlay(private val context: Context) {
         private val COLOR_CYAN = Color.parseColor("#38BDF8")
         private val COLOR_BLUE = Color.parseColor("#60A5FA")
         private val COLOR_ORANGE = Color.parseColor("#FB923C")
+
+        /** Quintic minimum-jerk S-curve (zero velocity & zero acceleration at endpoints). */
+        internal fun smootherStep(t: Float): Float {
+            val c = t.coerceIn(0f, 1f)
+            return c * c * c * (c * (c * 6f - 15f) + 10f)
+        }
     }
 }
