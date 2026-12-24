@@ -11,6 +11,7 @@ import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 enum class KeyProvider(val title: String, val account: SecretStore.Name, val dashboardUrl: String) {
+    GEMINI("Google Gemini", SecretStore.Name.GEMINI, "https://aistudio.google.com/apikey"),
     OPEN_ROUTER("OpenRouter", SecretStore.Name.OPENROUTER, "https://openrouter.ai/settings/keys"),
     SONIOX("Soniox", SecretStore.Name.SONIOX, "https://console.soniox.com/");
 
@@ -23,27 +24,32 @@ enum class KeyProvider(val title: String, val account: SecretStore.Name, val das
     }
 
     suspend fun check(key: String): Check = withContext(Dispatchers.IO) {
-        val url = if (this@KeyProvider == OPEN_ROUTER) {
-            "https://openrouter.ai/api/v1/key"
-        } else {
-            "https://api.soniox.com/v1/models"
+        val req = when (this@KeyProvider) {
+            GEMINI -> Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=5&key=$key")
+                .get()
+                .build()
+            OPEN_ROUTER -> Request.Builder()
+                .url("https://openrouter.ai/api/v1/key")
+                .header("Authorization", "Bearer $key")
+                .build()
+            SONIOX -> Request.Builder()
+                .url("https://api.soniox.com/v1/models")
+                .header("Authorization", "Bearer $key")
+                .build()
         }
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $key")
-            .build()
         try {
             client.newCall(req).execute().use { resp ->
                 when (resp.code) {
-                    401, 403 -> Check.REJECTED
+                    400, 401, 403 -> Check.REJECTED
                     429 -> Check.LIMITED
                     200 -> {
                         val body = resp.body?.string().orEmpty()
                         val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-                        val valid = if (this@KeyProvider == OPEN_ROUTER) {
-                            obj?.get("data") is JsonObject
-                        } else {
-                            obj?.get("models") is JsonArray
+                        val valid = when (this@KeyProvider) {
+                            GEMINI -> obj?.get("models") is JsonArray
+                            OPEN_ROUTER -> obj?.get("data") is JsonObject
+                            SONIOX -> obj?.get("models") is JsonArray
                         }
                         if (valid) Check.ACCEPTED else Check.UNAVAILABLE
                     }

@@ -32,8 +32,42 @@ enum class ActionPreset(val modelId: String, val title: String) {
     }
 }
 
+enum class GeminiPreset(val modelId: String, val title: String) {
+    FLASH("gemini-2.5-flash", "Gemini 2.5 Flash (Direct)"),
+    FLASH_LITE("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite (Fastest)"),
+    FLASH_2("gemini-2.0-flash", "Gemini 2.0 Flash (Stable)"),
+    PRO("gemini-2.5-pro", "Gemini 2.5 Pro");
+
+    companion object {
+        fun fromId(id: String): GeminiPreset? = entries.firstOrNull { it.modelId == id }
+    }
+}
+
 object ActionModelPresets {
     const val OPEN_ROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+    const val GEMINI_OPENAI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+    fun geminiModel(
+        id: String = GeminiPreset.FLASH.modelId,
+        apiKey: String,
+        turboMode: Boolean = true,
+    ): ChatCompletionsActionModel {
+        val cleanId = id.removePrefix("google/")
+        val extraBody = mutableMapOf<String, JsonElement>(
+            "max_tokens" to JsonPrimitive(if (turboMode) 256 else 512),
+        )
+        return ChatCompletionsActionModel(
+            ChatCompletionsActionModel.Configuration(
+                endpoint = GEMINI_OPENAI_ENDPOINT,
+                apiKey = apiKey,
+                model = cleanId,
+                name = GeminiPreset.fromId(cleanId)?.title ?: cleanId,
+                extraBody = extraBody,
+                timeoutSeconds = if (turboMode) 10L else 20L,
+                coordinates = ModelCoordinates.NORMALIZED_1000,
+            )
+        )
+    }
 
     fun openRouterModel(
         id: String,

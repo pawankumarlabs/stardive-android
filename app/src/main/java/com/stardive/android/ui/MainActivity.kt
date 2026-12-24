@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                     fun launchMirrorOrStart() {
                         if (controller.mirrorEnabled.value &&
                             controller.accessibilityConnected.value &&
-                            controller.hasOpenRouterKey()
+                            controller.hasAnyActionKey()
                         ) {
                             val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                             mirrorLauncher.launch(mpm.createScreenCaptureIntent())

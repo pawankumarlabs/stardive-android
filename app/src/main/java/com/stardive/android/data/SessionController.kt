@@ -268,8 +268,13 @@ class SessionController private constructor(private val context: Context) {
     }
 
     fun hasOverlayPermission(): Boolean = Settings.canDrawOverlays(appContext)
+    fun hasGeminiKey(): Boolean = SecretStore.get(appContext, SecretStore.Name.GEMINI) != null
     fun hasOpenRouterKey(): Boolean = SecretStore.get(appContext, SecretStore.Name.OPENROUTER) != null
+    fun hasAnyActionKey(): Boolean = hasGeminiKey() || hasOpenRouterKey()
     fun hasSonioxKey(): Boolean = SecretStore.get(appContext, SecretStore.Name.SONIOX) != null
+
+    /** True when the next session will call Google Gemini's direct API instead of OpenRouter. */
+    fun willUseGeminiDirect(): Boolean = hasGeminiKey()
 
     /** Called by [StardiveSessionService] once startForeground(MEDIA_PROJECTION) is active. */
     fun onMirrorServiceReady() {
@@ -299,9 +304,10 @@ class SessionController private constructor(private val context: Context) {
                 _problem.value = "Enable Stardive Accessibility Service in Settings first."
                 return
             }
+            val geminiKey = SecretStore.get(appContext, SecretStore.Name.GEMINI)
             val openRouterKey = SecretStore.get(appContext, SecretStore.Name.OPENROUTER)
-            if (openRouterKey == null) {
-                _problem.value = "Add your OpenRouter API key in Settings first."
+            if (geminiKey == null && openRouterKey == null) {
+                _problem.value = "Add your Google Gemini API key (recommended) or OpenRouter key in Settings first."
                 return
             }
             val sonioxKey = SecretStore.get(appContext, SecretStore.Name.SONIOX)
@@ -322,20 +328,44 @@ class SessionController private constructor(private val context: Context) {
                 StardiveSessionService.start(appContext, withMirror = false)
             }
 
-            // Pre-warm OpenRouter HTTP/2 connection + installed app index in background
-            ChatCompletionsActionModel.prewarm(openRouterKey)
+            // Pre-warm HTTP/2 pool + installed app index in background
+            if (openRouterKey != null) {
+                ChatCompletionsActionModel.prewarm(openRouterKey)
+            }
             scope.launch(Dispatchers.IO) {
                 AppLauncher.prewarm(appContext)
             }
 
-            val (primary, fallback) = actionCatalog.actionModels(_actionChoice.value, openRouterKey, turboMode = turbo)
+            val useGemini = geminiKey != null
+            val (primary, fallback) = if (useGemini) {
+                val selectedId = if (_actionChoice.value is ActionChoice.Model &&
+                    (_actionChoice.value.primaryId.contains("gemini", ignoreCase = true))
+                ) {
+                    _actionChoice.value.primaryId
+                } else {
+                    com.stardive.android.actionmodels.GeminiPreset.FLASH.modelId
+                }
+                val p = com.stardive.android.actionmodels.ActionModelPresets.geminiModel(
+                    id = selectedId,
+                    apiKey = geminiKey!!,
+                    turboMode = turbo,
+                )
+                val f = com.stardive.android.actionmodels.ActionModelPresets.geminiModel(
+                    id = com.stardive.android.actionmodels.GeminiPreset.FLASH_LITE.modelId,
+                    apiKey = geminiKey,
+                    turboMode = turbo,
+                )
+                Pair(p, f)
+            } else {
+                actionCatalog.actionModels(_actionChoice.value, openRouterKey!!, turboMode = turbo)
+            }
             val actionModel: ActionModel = if (fallback != null) {
                 FallbackActionModel(RetryingActionModel(primary, maxAttempts = 1), RetryingActionModel(fallback, maxAttempts = 1))
             } else {
                 RetryingActionModel(primary, maxAttempts = 1)
             }
 
-            val speech = createSpeechRecognizer(_voiceChoice.value, openRouterKey, sonioxKey)
+            val speech = createSpeechRecognizer(_voiceChoice.value, openRouterKey ?: "", sonioxKey)
                 ?: run {
                     _problem.value = "Add a Soniox API key in Settings or switch Voice input to Automatic."
                     return
@@ -363,7 +393,7 @@ class SessionController private constructor(private val context: Context) {
             )
             com.stardive.android.accessibility.DiagLog.log(
                 "SYS",
-                "Session starting · voice=${_voiceChoice.value.title} · turbo=$turbo · mirror=$hasMirrorGrant",
+                "Session starting · backend=${if (useGemini) "Gemini-Direct" else "OpenRouter"} · model=${primary.name} · voice=${_voiceChoice.value.title} · turbo=$turbo · mirror=$hasMirrorGrant",
             )
             agentLoop = loop
             recognizer = speech

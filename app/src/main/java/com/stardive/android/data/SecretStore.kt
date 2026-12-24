@@ -10,6 +10,7 @@ import androidx.security.crypto.MasterKey
  */
 object SecretStore {
     enum class Name(val key: String) {
+        GEMINI("gemini_api_key"),
         OPENROUTER("openrouter_api_key"),
         SONIOX("soniox_api_key"),
     }

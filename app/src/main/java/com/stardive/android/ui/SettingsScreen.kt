@@ -237,12 +237,22 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Active Model",
+                                    text = if (controller.hasGeminiKey()) {
+                                        "Active Model · Google Gemini Direct"
+                                    } else {
+                                        "Active Model · OpenRouter"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = StardiveTextSecondary,
                                 )
                                 Text(
-                                    text = if (actionChoice == ActionChoice.Automatic) {
+                                    text = if (controller.hasGeminiKey()) {
+                                        if (actionChoice is ActionChoice.Model && actionChoice.primaryId.contains("gemini", ignoreCase = true)) {
+                                            activeModelObj.name
+                                        } else {
+                                            "Gemini 2.5 Flash (Direct)"
+                                        }
+                                    } else if (actionChoice == ActionChoice.Automatic) {
                                         "Automatic · ${activeModelObj.name}"
                                     } else {
                                         activeModelObj.name
@@ -251,7 +261,8 @@ fun SettingsScreen(
                                     color = Color.White,
                                 )
                             }
-                            val badgeColor = if (activeModelObj.isFree) StardiveGreen else StardiveBlue
+                            val isFreeBadge = controller.hasGeminiKey() || activeModelObj.isFree
+                            val badgeColor = if (isFreeBadge) StardiveGreen else StardiveBlue
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
@@ -259,7 +270,11 @@ fun SettingsScreen(
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                             ) {
                                 Text(
-                                    text = if (activeModelObj.isFree) "FREE" else "PAID",
+                                    text = when {
+                                        controller.hasGeminiKey() -> "FREE TIER"
+                                        activeModelObj.isFree -> "FREE"
+                                        else -> "PAID"
+                                    },
                                     color = badgeColor,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
@@ -330,16 +345,25 @@ fun SettingsScreen(
             // API Keys section
             SectionBlock(
                 title = "API Keys",
-                footer = "Keys are encrypted in Android Keystore on this device.",
+                footer = "Recommended: Add a free Google Gemini key (AIza...) to bypass OpenRouter 402/credit errors. Keys are encrypted in Android Keystore.",
                 footerIcon = Icons.Filled.Lock,
             ) {
                 Surface(shape = RoundedCornerShape(16.dp), color = StardiveCard) {
                     Column {
                         ProviderRow(
+                            provider = KeyProvider.GEMINI,
+                            icon = Icons.Filled.CheckCircle,
+                            tint = StardiveGreen,
+                            subtitle = "Recommended · Direct AI Studio key (Free tier)",
+                            saved = controller.hasGeminiKey(),
+                            onClick = { onOpenKeyEditor(KeyProvider.GEMINI) },
+                        )
+                        HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(start = 62.dp))
+                        ProviderRow(
                             provider = KeyProvider.OPEN_ROUTER,
                             icon = Icons.Filled.AltRoute,
                             tint = StardiveBlue,
-                            subtitle = "Actions and voice input",
+                            subtitle = "Optional fallback for actions & voice",
                             saved = controller.hasOpenRouterKey(),
                             onClick = { onOpenKeyEditor(KeyProvider.OPEN_ROUTER) },
                         )

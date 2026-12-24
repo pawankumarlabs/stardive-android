@@ -177,10 +177,10 @@ fun KeyEditorScreen(
             }
 
             Text(
-                text = if (provider == KeyProvider.OPEN_ROUTER) {
-                    "OpenRouter powers actions and can also transcribe your voice."
-                } else {
-                    "Soniox transcribes as you speak. Without a key, Automatic uses Android Speech."
+                text = when (provider) {
+                    KeyProvider.GEMINI -> "Google AI Studio Gemini key (AIza...) runs actions directly on Google's fast free-tier API — no OpenRouter credits needed."
+                    KeyProvider.OPEN_ROUTER -> "OpenRouter powers actions and can also transcribe your voice."
+                    KeyProvider.SONIOX -> "Soniox transcribes as you speak. Without a key, Automatic uses Android Speech."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = StardiveTextSecondary,

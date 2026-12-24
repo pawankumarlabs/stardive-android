@@ -113,7 +113,8 @@ fun MainScreen(
     val hasOverlay = remember(a11yConnected, isRunning) { Settings.canDrawOverlays(context) }
     val errorCount = remember(diagLogs) { diagLogs.count { DiagLog.isErrorLine(it) } }
     val canConfigure = !isRunning && !isStarting && !isStopping
-    val hasKey = controller.hasOpenRouterKey()
+    val hasKey = controller.hasAnyActionKey()
+    val hasGemini = controller.hasGeminiKey()
     val subtitle = when {
         isStarting -> "Starting live session…"
         isStopping -> "Stopping…"
@@ -242,7 +243,7 @@ fun MainScreen(
             ) {
                 StatusChip("Accessibility", a11yConnected, StardiveGreen, StardiveOrange)
                 StatusChip("Overlay", hasOverlay, StardiveGreen, StardiveOrange)
-                StatusChip("API Key", hasKey, StardiveGreen, StardiveRed)
+                StatusChip(if (hasGemini) "Gemini Direct" else "API Key", hasKey, StardiveGreen, StardiveRed)
                 if (isMirroring) {
                     StatusChip("LIVE $mirrorFrames", true, StardiveGreen, StardiveGreen)
                 }
