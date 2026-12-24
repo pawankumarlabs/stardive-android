@@ -44,7 +44,7 @@ object ActionModelPresets {
         turboMode: Boolean = true,
     ): ChatCompletionsActionModel {
         val extraBody = mutableMapOf<String, JsonElement>(
-            "max_tokens" to JsonPrimitive(if (turboMode) 768 else 2000),
+            "max_tokens" to JsonPrimitive(if (turboMode) 220 else 400),
             "usage" to buildJsonObject { put("include", true) },
         )
         var name = id

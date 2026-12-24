@@ -311,7 +311,7 @@ class SessionController private constructor(private val context: Context) {
                 phone = phoneControl,
                 model = actionModel,
                 config = loopConfig,
-                memoryProvider = { memory.promptSummary() },
+                memoryProvider = { memory.promptSummary(maxItems = 5) },
                 onTurnRecorded = { said, summary, app ->
                     memory.record(said, summary, app)
                 },

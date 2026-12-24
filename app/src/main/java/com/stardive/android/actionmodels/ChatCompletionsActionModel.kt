@@ -65,11 +65,25 @@ class ChatCompletionsActionModel(
         val height = forRequest.observation.height
 
         try {
-            val response = call.execute()
+            var activeCall = call
+            var response = activeCall.execute()
+            if (!response.isSuccessful && response.code == 402) {
+                val firstBody = response.body?.string()?.take(2048).orEmpty()
+                response.close()
+                if (firstBody.contains("max_tokens", ignoreCase = true) || firstBody.contains("maximum cost", ignoreCase = true)) {
+                    val fallbackReq = buildRequest(forRequest, maxTokensOverride = LOW_CREDIT_MAX_TOKENS)
+                    activeCall = client.newCall(fallbackReq)
+                    response = activeCall.execute()
+                } else {
+                    val msg = parseServerMessage(firstBody) ?: "Insufficient OpenRouter credits"
+                    throw redactKey(configuration.apiKey, ActionModelError.Http(402, friendly402(msg)))
+                }
+            }
             response.use { resp ->
                 if (!resp.isSuccessful) {
                     val bodyText = resp.body?.string()?.take(8192).orEmpty()
-                    val message = parseServerMessage(bodyText) ?: resp.message.ifEmpty { "HTTP ${resp.code}" }
+                    val rawMessage = parseServerMessage(bodyText) ?: resp.message.ifEmpty { "HTTP ${resp.code}" }
+                    val message = if (resp.code == 402) friendly402(rawMessage) else rawMessage
                     val err = if (resp.code == 429) {
                         val retryAfter = resp.header("Retry-After")?.trim()?.toDoubleOrNull()
                         ActionModelError.RateLimited(retryAfter, message)
@@ -128,7 +142,7 @@ class ChatCompletionsActionModel(
         awaitClose { call.cancel() }
     }.flowOn(Dispatchers.IO)
 
-    internal fun buildRequest(request: ModelRequest): Request {
+    internal fun buildRequest(request: ModelRequest, maxTokensOverride: Int? = null): Request {
         val text = ActionPrompt.userText(request, configuration.coordinates)
         val jpeg = request.observation.jpeg
         val userContent: JsonElement = if (configuration.sendsScreenshot && jpeg != null && jpeg.isNotEmpty()) {
@@ -168,6 +182,9 @@ class ChatCompletionsActionModel(
             },
         )
         bodyMap.putAll(configuration.extraBody)
+        if (maxTokensOverride != null) {
+            bodyMap["max_tokens"] = JsonPrimitive(maxTokensOverride)
+        }
         val bodyJson = JsonObject(bodyMap).toString()
 
         return Request.Builder()
@@ -182,8 +199,12 @@ class ChatCompletionsActionModel(
     }
 
     companion object {
+        private const val LOW_CREDIT_MAX_TOKENS = 96
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
+
+        internal fun friendly402(raw: String): String =
+            "OpenRouter credits low (402). Add credits at openrouter.ai/credits or switch to a cheaper model in Settings. ($raw)"
 
         val sharedClient: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)

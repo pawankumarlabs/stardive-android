@@ -140,12 +140,14 @@ sealed class LocalCommand {
 
                 "scroll down", "page down", "down scroll", "neeche scroll", "niche scroll",
                 "neeche jao", "niche jao", "neeche karo", "niche karo", "scroll niche", "scroll neeche",
+                "scroll karo", "scroll kar do", "scroll kardo", "scroll karo sa app ko", "scroll karo app ko",
+                "scroll sa", "thoda scroll", "thoda scroll karo", "sa scroll karo", "app scroll karo",
                 "aur", "aur neeche", "aur niche", "thoda aur", "thoda neeche", "thoda niche",
                 "aadha page neeche", "zyada neeche", "zyada niche",
                 -> ScrollDown
 
                 "scroll up", "page up", "up scroll", "upar scroll", "upar jao", "upar karo", "scroll upar",
-                "thoda upar", "aur upar", "aadha page upar", "zyada upar",
+                "thoda upar", "aur upar", "aadha page upar", "zyada upar", "upar scroll karo", "upar scroll kar",
                 -> ScrollUp
 
                 "swipe left", "left swipe", "go left", "left jao", "baye jao",
